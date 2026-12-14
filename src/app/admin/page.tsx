@@ -6,9 +6,18 @@ import { expandSerialInput } from "@/lib/serial-parser";
 import { processPhotoForUpload } from "@/lib/image-processor";
 import { Category, Company, Series, Depot, Unit, Car, ExternalLink } from "@/types/database";
 
+type DbError = {
+  message: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+} | null;
+
 export default function AdminPage() {
   const supabase = createClient();
   const [tab, setTab] = useState<"hierarchy" | "units" | "formation" | "photos" | "meta">("hierarchy");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string>("確認中...");
 
   // マスターデータ状態
   const [categories, setCategories] = useState<Category[]>([]);
@@ -18,21 +27,55 @@ export default function AdminPage() {
   const [units, setUnits] = useState<Unit[]>([]);
   const [cars, setCars] = useState<Car[]>([]);
 
+  function showDbError(action: string, error: DbError): boolean {
+    if (!error) return false;
+    const text = [
+      `【${action}エラー】${error.message}`,
+      error.code ? `コード: ${error.code}` : "",
+      error.details ? `詳細: ${error.details}` : "",
+      error.hint ? `ヒント: ${error.hint}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    setErrorMsg(text);
+    alert(text);
+    return true;
+  }
+
   async function loadAll() {
-    const [c1, c2, s1, d1, u1, car1] = await Promise.all([
-      supabase.from("categories").select("*").order("sort_order"),
-      supabase.from("companies").select("*").order("sort_order"),
-      supabase.from("series").select("*").order("sort_order"),
-      supabase.from("depots").select("*").order("sort_order"),
-      supabase.from("units").select("*").order("sort_order"),
-      supabase.from("cars").select("*").order("position"),
-    ]);
-    if (c1.data) setCategories(c1.data);
-    if (c2.data) setCompanies(c2.data);
-    if (s1.data) setSeriesList(s1.data);
-    if (d1.data) setDepots(d1.data);
-    if (u1.data) setUnits(u1.data);
-    if (car1.data) setCars(car1.data);
+    try {
+      const { data: userData, error: userErr } = await supabase.auth.getUser();
+      if (userErr) {
+        setUserEmail(`認証エラー: ${userErr.message}`);
+      } else {
+        setUserEmail(userData.user?.email ?? "未ログイン（認証なし）");
+      }
+
+      const [c1, c2, s1, d1, u1, car1] = await Promise.all([
+        supabase.from("categories").select("*").order("sort_order"),
+        supabase.from("companies").select("*").order("sort_order"),
+        supabase.from("series").select("*").order("sort_order"),
+        supabase.from("depots").select("*").order("sort_order"),
+        supabase.from("units").select("*").order("sort_order"),
+        supabase.from("cars").select("*").order("position"),
+      ]);
+
+      const firstErr = c1.error || c2.error || s1.error || d1.error || u1.error || car1.error;
+      if (firstErr) {
+        showDbError("データ読み込み", firstErr);
+      }
+
+      if (c1.data) setCategories(c1.data);
+      if (c2.data) setCompanies(c2.data);
+      if (s1.data) setSeriesList(s1.data);
+      if (d1.data) setDepots(d1.data);
+      if (u1.data) setUnits(u1.data);
+      if (car1.data) setCars(car1.data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`【通信・設定エラー】${msg}`);
+      alert(`【通信・設定エラー】${msg}`);
+    }
   }
 
   useEffect(() => {
@@ -89,7 +132,6 @@ export default function AdminPage() {
   const [metaDesc, setMetaDesc] = useState("");
   const [metaLinks, setMetaLinks] = useState<ExternalLink[]>([]);
 
-  // ファイル選択時にEXIFから撮影日を自動セット
   async function handleFileSelect(file: File | null) {
     setPhotoFile(file);
     if (!file) return;
@@ -101,10 +143,10 @@ export default function AdminPage() {
     }
   }
 
-  // Supabase StorageへWebP最適化画像をアップロード
   async function handlePhotoUpload(e: React.FormEvent) {
     e.preventDefault();
     if (!photoFile || !photoUnitId) return;
+    setErrorMsg(null);
     setUploading(true);
     try {
       const { blob } = await processPhotoForUpload(photoFile);
@@ -114,7 +156,7 @@ export default function AdminPage() {
         .from("photos")
         .upload(filePath, blob, { contentType: "image/webp" });
 
-      if (uploadError) throw new Error(uploadError.message);
+      if (uploadError) throw new Error(`Storageアップロード失敗: ${uploadError.message}`);
 
       const { data: urlData } = supabase.storage
         .from("photos")
@@ -132,13 +174,15 @@ export default function AdminPage() {
         is_representative: isRep,
       });
 
-      if (dbError) throw new Error(dbError.message);
+      if (dbError) throw new Error(`DB保存失敗: ${dbError.message}`);
 
       alert("WebP最適化のうえアップロード完了しました！");
       setPhotoFile(null);
       setNote("");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "エラーが発生しました");
+      const msg = err instanceof Error ? err.message : "エラーが発生しました";
+      setErrorMsg(`【写真アップロードエラー】${msg}`);
+      alert(`【写真アップロードエラー】${msg}`);
     } finally {
       setUploading(false);
     }
@@ -146,8 +190,11 @@ export default function AdminPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">一元管理ダッシュボード</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold">一元管理ダッシュボード</h1>
+          <p className="text-xs text-slate-500">ログイン状態: {userEmail}</p>
+        </div>
         <button
           onClick={async () => {
             await supabase.auth.signOut();
@@ -158,6 +205,21 @@ export default function AdminPage() {
           ログアウト
         </button>
       </div>
+
+      {/* エラー表示ボックス */}
+      {errorMsg && (
+        <div className="rounded-lg border border-red-400 bg-red-50 p-4 text-sm text-red-900">
+          <div className="flex items-start justify-between gap-2">
+            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">{errorMsg}</pre>
+            <button
+              onClick={() => setErrorMsg(null)}
+              className="shrink-0 rounded border border-red-300 bg-white px-2 py-0.5 text-xs text-red-700"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 管理メニュータブ */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
@@ -201,10 +263,18 @@ export default function AdminPage() {
             />
             <button
               onClick={async () => {
-                if (!catName) return;
-                await supabase.from("categories").insert({ name: catName, sort_order: catOrder });
+                setErrorMsg(null);
+                if (!catName.trim()) {
+                  alert("見出し名を入力してください");
+                  return;
+                }
+                const { error } = await supabase
+                  .from("categories")
+                  .insert({ name: catName.trim(), sort_order: catOrder });
+                if (showDbError("見出し追加", error)) return;
                 setCatName("");
-                loadAll();
+                await loadAll();
+                alert("見出しを追加しました！");
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
             >
@@ -220,7 +290,7 @@ export default function AdminPage() {
               onChange={(e) => setCompCatId(e.target.value)}
               className="w-full rounded border px-3 py-2 text-sm"
             >
-              <option value="">見出し区分を選択</option>
+              <option value="">見出し区分を選択（現在 {categories.length}件）</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
@@ -246,16 +316,22 @@ export default function AdminPage() {
             />
             <button
               onClick={async () => {
-                if (!compCatId || !compName || !compSlug) return;
-                await supabase.from("companies").insert({
+                setErrorMsg(null);
+                if (!compCatId || !compName.trim() || !compSlug.trim()) {
+                  alert("見出し区分・会社名・URLスラッグをすべて入力してください");
+                  return;
+                }
+                const { error } = await supabase.from("companies").insert({
                   category_id: compCatId,
-                  name: compName,
-                  slug: compSlug,
+                  name: compName.trim(),
+                  slug: compSlug.trim(),
                   sort_order: compOrder,
                 });
+                if (showDbError("会社追加", error)) return;
                 setCompName("");
                 setCompSlug("");
-                loadAll();
+                await loadAll();
+                alert("鉄道会社を追加しました！");
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
             >
@@ -305,17 +381,23 @@ export default function AdminPage() {
             />
             <button
               onClick={async () => {
-                if (!serCompId || !serName || !serSlug) return;
-                await supabase.from("series").insert({
+                setErrorMsg(null);
+                if (!serCompId || !serName.trim() || !serSlug.trim()) {
+                  alert("鉄道会社・形式名・URLスラッグをすべて入力してください");
+                  return;
+                }
+                const { error } = await supabase.from("series").insert({
                   company_id: serCompId,
-                  name: serName,
-                  slug: serSlug,
+                  name: serName.trim(),
+                  slug: serSlug.trim(),
                   unit_type: serType,
                   sort_order: serOrder,
                 });
+                if (showDbError("形式追加", error)) return;
                 setSerName("");
                 setSerSlug("");
-                loadAll();
+                await loadAll();
+                alert("形式を追加しました！");
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
             >
@@ -351,14 +433,20 @@ export default function AdminPage() {
             />
             <button
               onClick={async () => {
-                if (!depotSerId || !depotName) return;
-                await supabase.from("depots").insert({
+                setErrorMsg(null);
+                if (!depotSerId || !depotName.trim()) {
+                  alert("形式と所属名を入力してください");
+                  return;
+                }
+                const { error } = await supabase.from("depots").insert({
                   series_id: depotSerId,
-                  name: depotName,
+                  name: depotName.trim(),
                   sort_order: depotOrder,
                 });
+                if (showDbError("所属追加", error)) return;
                 setDepotName("");
-                loadAll();
+                await loadAll();
+                alert("所属を追加しました！");
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
             >
@@ -424,7 +512,11 @@ export default function AdminPage() {
 
             <button
               onClick={async () => {
-                if (!unitSerId || expandedPreview.length === 0) return;
+                setErrorMsg(null);
+                if (!unitSerId || expandedPreview.length === 0) {
+                  alert("形式と編成番号を入力してください");
+                  return;
+                }
                 const rows = expandedPreview.map((name, idx) => ({
                   series_id: unitSerId,
                   depot_id: unitDepotId || null,
@@ -432,9 +524,10 @@ export default function AdminPage() {
                   is_active: true,
                   sort_order: startSortOrder + idx,
                 }));
-                await supabase.from("units").insert(rows);
+                const { error } = await supabase.from("units").insert(rows);
+                if (showDbError("一括登録", error)) return;
                 setSerialInput("");
-                loadAll();
+                await loadAll();
                 alert(`${rows.length}件を一括登録しました`);
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -443,7 +536,6 @@ export default function AdminPage() {
             </button>
           </div>
 
-          {/* 登録済み編成の現存・非現存切り替え */}
           <div className="rounded-lg border bg-white p-4 space-y-3">
             <h2 className="font-bold">現存 / 非現存の切り替え</h2>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
@@ -453,11 +545,13 @@ export default function AdminPage() {
                   <button
                     key={u.id}
                     onClick={async () => {
-                      await supabase
+                      setErrorMsg(null);
+                      const { error } = await supabase
                         .from("units")
                         .update({ is_active: !u.is_active })
                         .eq("id", u.id);
-                      loadAll();
+                      if (showDbError("現存切替", error)) return;
+                      await loadAll();
                     }}
                     className={`rounded border px-3 py-2 text-left text-xs ${
                       u.is_active
@@ -508,7 +602,7 @@ export default function AdminPage() {
                     value={row.car_type}
                     onChange={(e) => {
                       const next = [...carRows];
-                      next[idx].car_type = e.target.value;
+                      next[idx] = { ...next[idx], car_type: e.target.value };
                       setCarRows(next);
                     }}
                     className="w-36 rounded border px-2 py-1.5 text-sm"
@@ -518,7 +612,7 @@ export default function AdminPage() {
                     value={row.car_number}
                     onChange={(e) => {
                       const next = [...carRows];
-                      next[idx].car_number = e.target.value;
+                      next[idx] = { ...next[idx], car_number: e.target.value };
                       setCarRows(next);
                     }}
                     className="flex-1 rounded border px-2 py-1.5 text-sm"
@@ -541,7 +635,13 @@ export default function AdminPage() {
                 </button>
                 <button
                   onClick={async () => {
-                    await supabase.from("cars").delete().eq("unit_id", targetUnitId);
+                    setErrorMsg(null);
+                    const { error: delErr } = await supabase
+                      .from("cars")
+                      .delete()
+                      .eq("unit_id", targetUnitId);
+                    if (showDbError("編成表削除", delErr)) return;
+
                     const validRows = carRows
                       .filter((r) => r.car_number.trim())
                       .map((r, i) => ({
@@ -551,9 +651,10 @@ export default function AdminPage() {
                         position: i + 1,
                       }));
                     if (validRows.length > 0) {
-                      await supabase.from("cars").insert(validRows);
+                      const { error: insErr } = await supabase.from("cars").insert(validRows);
+                      if (showDbError("編成表保存", insErr)) return;
                     }
-                    loadAll();
+                    await loadAll();
                     alert("編成表を保存しました");
                   }}
                   className="rounded bg-blue-600 px-4 py-1.5 text-xs text-white"
@@ -733,7 +834,7 @@ export default function AdminPage() {
                       value={lnk.label}
                       onChange={(e) => {
                         const next = [...metaLinks];
-                        next[idx].label = e.target.value;
+                        next[idx] = { ...next[idx], label: e.target.value };
                         setMetaLinks(next);
                       }}
                       className="w-1/3 rounded border px-2 py-1 text-sm"
@@ -743,7 +844,7 @@ export default function AdminPage() {
                       value={lnk.url}
                       onChange={(e) => {
                         const next = [...metaLinks];
-                        next[idx].url = e.target.value;
+                        next[idx] = { ...next[idx], url: e.target.value };
                         setMetaLinks(next);
                       }}
                       className="flex-1 rounded border px-2 py-1 text-sm"
@@ -766,12 +867,14 @@ export default function AdminPage() {
 
               <button
                 onClick={async () => {
+                  setErrorMsg(null);
                   const cleanLinks = metaLinks.filter((l) => l.label && l.url);
-                  await supabase
+                  const { error } = await supabase
                     .from(metaTable)
                     .update({ description: metaDesc, links: cleanLinks })
                     .eq("id", metaTargetId);
-                  loadAll();
+                  if (showDbError("説明・リンク保存", error)) return;
+                  await loadAll();
                   alert("保存しました");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
