@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { expandSerialInput } from "@/lib/serial-parser";
 import { processPhotoForUpload } from "@/lib/image-processor";
@@ -177,6 +177,37 @@ export default function AdminPage() {
     loadAll();
   }, []);
 
+  // ID逆引き用マップ（選択肢に「会社名 / 形式名」を表示するため）
+  const companyMap = useMemo(() => {
+    const m = new Map<string, Company>();
+    companies.forEach((c) => m.set(c.id, c));
+    return m;
+  }, [companies]);
+
+  const seriesMap = useMemo(() => {
+    const m = new Map<string, Series>();
+    seriesList.forEach((s) => m.set(s.id, s));
+    return m;
+  }, [seriesList]);
+
+  const unitMap = useMemo(() => {
+    const m = new Map<string, Unit>();
+    units.forEach((u) => m.set(u.id, u));
+    return m;
+  }, [units]);
+
+  function getSeriesFullLabel(s: Series): string {
+    const comp = companyMap.get(s.company_id);
+    return comp ? `[${comp.name}] ${s.name}` : s.name;
+  }
+
+  function getUnitFullLabel(u: Unit): string {
+    const ser = seriesMap.get(u.series_id);
+    if (!ser) return u.name;
+    const comp = companyMap.get(ser.company_id);
+    return comp ? `[${comp.name} / ${ser.name}] ${u.name}` : `[${ser.name}] ${u.name}`;
+  }
+
   // --- Tab 1: 見出し・会社・形式・所属の登録 ---
   const [catName, setCatName] = useState("");
   const [catOrder, setCatOrder] = useState(0);
@@ -193,24 +224,30 @@ export default function AdminPage() {
   const [serType, setSerType] = useState<"formation" | "vehicle">("formation");
   const [serOrder, setSerOrder] = useState(0);
 
+  const [depotCompId, setDepotCompId] = useState("");
   const [depotSerId, setDepotSerId] = useState("");
   const [depotName, setDepotName] = useState("");
   const [depotOrder, setDepotOrder] = useState(0);
 
   // --- Tab 2: 編成・車両の連番一括登録 & 現存切替 ---
+  const [unitCompId, setUnitCompId] = useState("");
   const [unitSerId, setUnitSerId] = useState("");
   const [unitDepotId, setUnitDepotId] = useState("");
   const [serialInput, setSerialInput] = useState("");
   const [startSortOrder, setStartSortOrder] = useState(1);
   const expandedPreview = expandSerialInput(serialInput);
 
-  // --- Tab 3: 編成表エディタ ---
+  // --- Tab 3: 編成表エディタ（編成ページのみ対象） ---
+  const [formCompId, setFormCompId] = useState("");
+  const [formSerId, setFormSerId] = useState("");
   const [targetUnitId, setTargetUnitId] = useState("");
   const [carRows, setCarRows] = useState<{ car_number: string; car_type: string }[]>([
     { car_number: "", car_type: "" },
   ]);
 
   // --- Tab 4: 写真アップロード ---
+  const [photoCompId, setPhotoCompId] = useState("");
+  const [photoSerId, setPhotoSerId] = useState("");
   const [photoUnitId, setPhotoUnitId] = useState("");
   const [photoCarId, setPhotoCarId] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -224,6 +261,10 @@ export default function AdminPage() {
 
   // --- Tab 5: 自由説明・Wikipediaリンク編集 ---
   const [metaTable, setMetaTable] = useState<"companies" | "series" | "units" | "cars">("series");
+  const [metaFilterCatId, setMetaFilterCatId] = useState("");
+  const [metaFilterCompId, setMetaFilterCompId] = useState("");
+  const [metaFilterSerId, setMetaFilterSerId] = useState("");
+  const [metaFilterUnitId, setMetaFilterUnitId] = useState("");
   const [metaTargetId, setMetaTargetId] = useState("");
   const [metaDesc, setMetaDesc] = useState("");
   const [metaLinks, setMetaLinks] = useState<ExternalLink[]>([]);
@@ -284,18 +325,111 @@ export default function AdminPage() {
     }
   }
 
+  // Tab 1 絞り込み
   const filteredCompanies = compCatId
     ? companies.filter((c) => c.category_id === compCatId)
     : companies;
   const filteredSeries = serCompId
     ? seriesList.filter((s) => s.company_id === serCompId)
     : seriesList;
-  const filteredDepots = depotSerId
-    ? depots.filter((d) => d.series_id === depotSerId)
-    : depots;
+  const depotSelectableSeries = depotCompId
+    ? seriesList.filter((s) => s.company_id === depotCompId)
+    : seriesList;
+  const filteredDepots = depots.filter((d) => {
+    if (depotSerId) return d.series_id === depotSerId;
+    if (depotCompId) {
+      const ser = seriesMap.get(d.series_id);
+      return ser?.company_id === depotCompId;
+    }
+    return true;
+  });
+
+  // Tab 2 絞り込み
+  const unitSelectableSeries = unitCompId
+    ? seriesList.filter((s) => s.company_id === unitCompId)
+    : seriesList;
   const filteredUnits = units.filter((u) => {
     if (unitSerId && u.series_id !== unitSerId) return false;
+    if (!unitSerId && unitCompId) {
+      const ser = seriesMap.get(u.series_id);
+      if (ser?.company_id !== unitCompId) return false;
+    }
     if (unitDepotId && u.depot_id !== unitDepotId) return false;
+    return true;
+  });
+
+  // Tab 3 絞り込み（「編成ページ」unit_type === "formation" のみ抽出）
+  const formationSeriesAll = useMemo(
+    () => seriesList.filter((s) => s.unit_type === "formation"),
+    [seriesList]
+  );
+  const formationSelectableSeries = formCompId
+    ? formationSeriesAll.filter((s) => s.company_id === formCompId)
+    : formationSeriesAll;
+  const formationSelectableUnits = useMemo(() => {
+    const formationSeriesIds = new Set(formationSeriesAll.map((s) => s.id));
+    return units.filter((u) => {
+      if (!formationSeriesIds.has(u.series_id)) return false;
+      if (formSerId && u.series_id !== formSerId) return false;
+      if (!formSerId && formCompId) {
+        const ser = seriesMap.get(u.series_id);
+        if (ser?.company_id !== formCompId) return false;
+      }
+      return true;
+    });
+  }, [units, formationSeriesAll, formSerId, formCompId, seriesMap]);
+
+  // Tab 4 絞り込み
+  const photoSelectableSeries = photoCompId
+    ? seriesList.filter((s) => s.company_id === photoCompId)
+    : seriesList;
+  const photoSelectableUnits = units.filter((u) => {
+    if (photoSerId && u.series_id !== photoSerId) return false;
+    if (!photoSerId && photoCompId) {
+      const ser = seriesMap.get(u.series_id);
+      if (ser?.company_id !== photoCompId) return false;
+    }
+    return true;
+  });
+  const selectedPhotoUnit = photoUnitId ? unitMap.get(photoUnitId) : undefined;
+  const selectedPhotoSeries = selectedPhotoUnit
+    ? seriesMap.get(selectedPhotoUnit.series_id)
+    : undefined;
+  const isSelectedPhotoFormation = selectedPhotoSeries?.unit_type === "formation";
+
+  // Tab 5 絞り込み
+  const metaFilteredCompanies = metaFilterCatId
+    ? companies.filter((c) => c.category_id === metaFilterCatId)
+    : companies;
+  const metaFilteredSeries = seriesList.filter((s) => {
+    if (metaTable === "cars" && s.unit_type !== "formation") return false;
+    if (metaFilterCompId && s.company_id !== metaFilterCompId) return false;
+    return true;
+  });
+  const metaFilteredUnits = units.filter((u) => {
+    const ser = seriesMap.get(u.series_id);
+    if (metaTable === "cars" && ser?.unit_type !== "formation") return false;
+    if (metaFilterSerId && u.series_id !== metaFilterSerId) return false;
+    if (!metaFilterSerId && metaFilterCompId && ser?.company_id !== metaFilterCompId) {
+      return false;
+    }
+    return true;
+  });
+  const metaFilteredCars = cars.filter((c) => {
+    const u = unitMap.get(c.unit_id);
+    if (!u) return false;
+    const ser = seriesMap.get(u.series_id);
+    if (ser?.unit_type !== "formation") return false;
+    if (metaFilterUnitId && c.unit_id !== metaFilterUnitId) return false;
+    if (!metaFilterUnitId && metaFilterSerId && u.series_id !== metaFilterSerId) return false;
+    if (
+      !metaFilterUnitId &&
+      !metaFilterSerId &&
+      metaFilterCompId &&
+      ser?.company_id !== metaFilterCompId
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -307,6 +441,21 @@ export default function AdminPage() {
         .filter((name) => name.length > 0)
     )
   );
+
+  function handleMetaTargetChange(id: string) {
+    setMetaTargetId(id);
+    const list =
+      metaTable === "companies"
+        ? companies
+        : metaTable === "series"
+        ? seriesList
+        : metaTable === "units"
+        ? units
+        : cars;
+    const found = list.find((item) => item.id === id);
+    setMetaDesc(found?.description ?? "");
+    setMetaLinks(found?.links ?? []);
+  }
 
   return (
     <div className="space-y-6">
@@ -877,18 +1026,33 @@ export default function AdminPage() {
             )}
           </div>
 
-          {/* 1-4. 所属区所 */}
+          {/* 1-4. 所属区所（会社 → 形式で絞り込み対応） */}
           <div className="rounded-lg border bg-white p-4 space-y-4">
             <div className="space-y-3">
               <h2 className="font-bold">所属区所（タブ）の追加</h2>
+              <select
+                value={depotCompId}
+                onChange={(e) => {
+                  setDepotCompId(e.target.value);
+                  setDepotSerId("");
+                }}
+                className="w-full rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
               <select
                 value={depotSerId}
                 onChange={(e) => setDepotSerId(e.target.value)}
                 className="w-full rounded border px-3 py-2 text-sm"
               >
-                <option value="">形式を選択</option>
-                {seriesList.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
+                <option value="">2. 形式を選択（必須）</option>
+                {depotSelectableSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {depotCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
                 ))}
               </select>
               <input
@@ -930,8 +1094,7 @@ export default function AdminPage() {
             {filteredDepots.length > 0 && (
               <div className="border-t pt-3 space-y-2">
                 <div className="text-xs font-bold text-slate-600">
-                  登録済みの所属編集・削除（{depotSerId ? "選択形式内 " : "全"}
-                  {filteredDepots.length}件）
+                  登録済みの所属編集・削除（{filteredDepots.length}件）
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                   {filteredDepots.map((d) => {
@@ -940,11 +1103,13 @@ export default function AdminPage() {
                       name: d.name,
                       sort_order: d.sort_order,
                     };
-                    const parentSeries = seriesList.find((s) => s.id === d.series_id);
+                    const parentSeries = seriesMap.get(d.series_id);
                     return (
                       <div key={d.id} className="space-y-1 rounded bg-slate-50 p-2">
                         {!depotSerId && parentSeries && (
-                          <div className="text-[11px] text-slate-500">{parentSeries.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {getSeriesFullLabel(parentSeries)}
+                          </div>
                         )}
                         <div className="flex items-center gap-1.5">
                           <input
@@ -1020,12 +1185,27 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 2: 連番一括登録 & 現存/非現存・編集・削除 */}
+      {/* TAB 2: 連番一括登録 & 現存/非現存・編集・削除（会社 → 形式 → 所属で絞り込み） */}
       {tab === "units" && (
         <div className="space-y-6">
           <div className="rounded-lg border bg-white p-4 space-y-4">
             <h2 className="font-bold">編成・車両番号の連番一括登録</h2>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <select
+                value={unitCompId}
+                onChange={(e) => {
+                  setUnitCompId(e.target.value);
+                  setUnitSerId("");
+                  setUnitDepotId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+
               <select
                 value={unitSerId}
                 onChange={(e) => {
@@ -1034,23 +1214,27 @@ export default function AdminPage() {
                 }}
                 className="rounded border px-3 py-2 text-sm"
               >
-                <option value="">形式を選択（下の編集一覧も絞り込み）</option>
-                {seriesList.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
+                <option value="">2. 形式を選択（下の編集一覧も絞り込み）</option>
+                {unitSelectableSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {unitCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
                 ))}
               </select>
+
               <select
                 value={unitDepotId}
                 onChange={(e) => setUnitDepotId(e.target.value)}
                 className="rounded border px-3 py-2 text-sm"
               >
-                <option value="">所属を選択（任意）</option>
+                <option value="">3. 所属を選択（任意）</option>
                 {depots
                   .filter((d) => d.series_id === unitSerId)
                   .map((d) => (
                     <option key={d.id} value={d.id}>{d.name}</option>
                   ))}
               </select>
+
               <input
                 type="number"
                 placeholder="開始表示順 (1など)"
@@ -1081,7 +1265,7 @@ export default function AdminPage() {
               onClick={async () => {
                 setErrorMsg(null);
                 if (!unitSerId || expandedPreview.length === 0) {
-                  alert("形式と編成番号を入力してください");
+                  alert("形式と編成・車両番号を入力してください");
                   return;
                 }
                 const startOrder = safeInt(startSortOrder);
@@ -1106,7 +1290,7 @@ export default function AdminPage() {
 
           <div className="rounded-lg border bg-white p-4 space-y-3">
             <h2 className="font-bold">
-              登録済み編成の現存切替・編集・削除（{filteredUnits.length}件）
+              登録済み編成・車両の現存切替・編集・削除（{filteredUnits.length}件）
             </h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {filteredUnits.map((u) => {
@@ -1116,6 +1300,7 @@ export default function AdminPage() {
                   sort_order: u.sort_order,
                 };
                 const unitDepots = depots.filter((d) => d.series_id === u.series_id);
+                const parentSer = seriesMap.get(u.series_id);
                 return (
                   <div
                     key={u.id}
@@ -1125,6 +1310,12 @@ export default function AdminPage() {
                         : "border-slate-300 bg-slate-100"
                     }`}
                   >
+                    {!unitSerId && parentSer && (
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {getSeriesFullLabel(parentSer)}
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-700">
                         {u.is_active ? "● 現存" : "○ 非現存"}
@@ -1243,32 +1434,75 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 3: 編成表エディタ */}
+      {/* TAB 3: 編成表エディタ（会社 → 形式 → 編成 / 編成ページのみ表示） */}
       {tab === "formation" && (
         <div className="rounded-lg border bg-white p-4 space-y-4">
-          <h2 className="font-bold">編成表の作成（号車ごとの個別車両登録）</h2>
-          <select
-            value={targetUnitId}
-            onChange={(e) => {
-              const uid = e.target.value;
-              setTargetUnitId(uid);
-              const existing = cars.filter((c) => c.unit_id === uid);
-              setCarRows(
-                existing.length > 0
-                  ? existing.map((c) => ({ car_number: c.car_number, car_type: c.car_type }))
-                  : [{ car_number: "", car_type: "" }]
-              );
-            }}
-            className="w-full rounded border px-3 py-2 text-sm"
-          >
-            <option value="">編成を選択してください</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>{u.name}</option>
-            ))}
-          </select>
+          <div>
+            <h2 className="font-bold">編成表の作成（号車ごとの個別車両登録）</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              ※「編成ページ」として登録した形式のみ候補に表示されます（「車両ページ」は表示されません）。
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <select
+              value={formCompId}
+              onChange={(e) => {
+                setFormCompId(e.target.value);
+                setFormSerId("");
+                setTargetUnitId("");
+              }}
+              className="rounded border bg-slate-50 px-3 py-2 text-sm"
+            >
+              <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+
+            <select
+              value={formSerId}
+              onChange={(e) => {
+                setFormSerId(e.target.value);
+                setTargetUnitId("");
+              }}
+              className="rounded border bg-slate-50 px-3 py-2 text-sm"
+            >
+              <option value="">2. 形式で絞り込み（すべて表示）</option>
+              {formationSelectableSeries.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {formCompId ? s.name : getSeriesFullLabel(s)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={targetUnitId}
+              onChange={(e) => {
+                const uid = e.target.value;
+                setTargetUnitId(uid);
+                const existing = cars.filter((c) => c.unit_id === uid);
+                setCarRows(
+                  existing.length > 0
+                    ? existing.map((c) => ({ car_number: c.car_number, car_type: c.car_type }))
+                    : [{ car_number: "", car_type: "" }]
+                );
+              }}
+              className="rounded border px-3 py-2 text-sm font-medium"
+            >
+              <option value="">
+                3. 編成を選択（{formationSelectableUnits.length}件）
+              </option>
+              {formationSelectableUnits.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {formSerId ? u.name : getUnitFullLabel(u)}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {targetUnitId && (
-            <div className="space-y-2">
+            <div className="space-y-2 border-t pt-4">
               {carRows.map((row, idx) => (
                 <div key={idx} className="flex items-center gap-2">
                   <span className="w-16 text-xs font-bold">{idx + 1}号車</span>
@@ -1342,11 +1576,46 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 4: 写真アップロード */}
+      {/* TAB 4: 写真アップロード（会社 → 形式 → 編成 / 車両 → 個別車両） */}
       {tab === "photos" && (
         <form onSubmit={handlePhotoUpload} className="rounded-lg border bg-white p-4 space-y-4">
           <h2 className="font-bold">写真アップロード（自動WebP圧縮・EXIF読み取り）</h2>
+
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <select
+              value={photoCompId}
+              onChange={(e) => {
+                setPhotoCompId(e.target.value);
+                setPhotoSerId("");
+                setPhotoUnitId("");
+                setPhotoCarId("");
+              }}
+              className="rounded border bg-slate-50 px-3 py-2 text-sm"
+            >
+              <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+
+            <select
+              value={photoSerId}
+              onChange={(e) => {
+                setPhotoSerId(e.target.value);
+                setPhotoUnitId("");
+                setPhotoCarId("");
+              }}
+              className="rounded border bg-slate-50 px-3 py-2 text-sm"
+            >
+              <option value="">2. 形式で絞り込み（すべて表示）</option>
+              {photoSelectableSeries.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {photoCompId ? s.name : getSeriesFullLabel(s)}（
+                  {s.unit_type === "formation" ? "編成" : "車両"}）
+                </option>
+              ))}
+            </select>
+
             <select
               required
               value={photoUnitId}
@@ -1354,28 +1623,40 @@ export default function AdminPage() {
                 setPhotoUnitId(e.target.value);
                 setPhotoCarId("");
               }}
-              className="rounded border px-3 py-2 text-sm"
+              className="rounded border px-3 py-2 text-sm font-medium"
             >
-              <option value="">編成 / 車両を選択（必須）</option>
-              {units.map((u) => (
-                <option key={u.id} value={u.id}>{u.name}</option>
+              <option value="">
+                3. 編成 / 車両を選択（必須・{photoSelectableUnits.length}件）
+              </option>
+              {photoSelectableUnits.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {photoSerId ? u.name : getUnitFullLabel(u)}
+                </option>
               ))}
             </select>
 
-            <select
-              value={photoCarId}
-              onChange={(e) => setPhotoCarId(e.target.value)}
-              className="rounded border px-3 py-2 text-sm"
-            >
-              <option value="">個別車両にも紐づける場合のみ選択</option>
-              {cars
-                .filter((c) => c.unit_id === photoUnitId)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.position}号車: {c.car_number}
-                  </option>
-                ))}
-            </select>
+            {isSelectedPhotoFormation ? (
+              <select
+                value={photoCarId}
+                onChange={(e) => setPhotoCarId(e.target.value)}
+                className="rounded border px-3 py-2 text-sm"
+              >
+                <option value="">4. 個別車両にも紐づける場合のみ選択（任意）</option>
+                {cars
+                  .filter((c) => c.unit_id === photoUnitId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.position}号車: {c.car_number}
+                    </option>
+                  ))}
+              </select>
+            ) : (
+              <div className="flex items-center rounded border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                {photoUnitId
+                  ? "単行車両ページのため個別号車の選択は不要です"
+                  : "編成ページを選択すると個別号車も指定できます"}
+              </div>
+            )}
           </div>
 
           <input
@@ -1440,58 +1721,215 @@ export default function AdminPage() {
         </form>
       )}
 
-      {/* TAB 5: 説明・Wikipediaリンク編集 */}
+      {/* TAB 5: 説明・Wikipediaリンク編集（階層絞り込み対応） */}
       {tab === "meta" && (
         <div className="rounded-lg border bg-white p-4 space-y-4">
           <h2 className="font-bold">各ページの説明文・Wikipediaリンク編集</h2>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+
+          {/* ステップ1: ページ種別 */}
+          <div>
             <select
               value={metaTable}
               onChange={(e) => {
                 setMetaTable(e.target.value as typeof metaTable);
+                setMetaFilterCatId("");
+                setMetaFilterCompId("");
+                setMetaFilterSerId("");
+                setMetaFilterUnitId("");
                 setMetaTargetId("");
               }}
-              className="rounded border px-3 py-2 text-sm"
+              className="w-full rounded border px-3 py-2 text-sm font-medium"
             >
-              <option value="companies">鉄道会社ページ</option>
-              <option value="series">形式ページ</option>
-              <option value="units">編成 / 車両ページ</option>
-              <option value="cars">個別車両ページ</option>
-            </select>
-
-            <select
-              value={metaTargetId}
-              onChange={(e) => {
-                const id = e.target.value;
-                setMetaTargetId(id);
-                const list =
-                  metaTable === "companies"
-                    ? companies
-                    : metaTable === "series"
-                    ? seriesList
-                    : metaTable === "units"
-                    ? units
-                    : cars;
-                const found = list.find((item) => item.id === id);
-                setMetaDesc(found?.description ?? "");
-                setMetaLinks(found?.links ?? []);
-              }}
-              className="rounded border px-3 py-2 text-sm"
-            >
-              <option value="">編集対象を選択</option>
-              {metaTable === "companies" &&
-                companies.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-              {metaTable === "series" &&
-                seriesList.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-              {metaTable === "units" &&
-                units.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-              {metaTable === "cars" &&
-                cars.map((i) => <option key={i.id} value={i.id}>{i.car_number}</option>)}
+              <option value="companies">ページ種別: 鉄道会社ページ</option>
+              <option value="series">ページ種別: 形式ページ</option>
+              <option value="units">ページ種別: 編成 / 車両ページ</option>
+              <option value="cars">ページ種別: 個別車両ページ（編成ページのみ）</option>
             </select>
           </div>
 
+          {/* ステップ2: 種別ごとの親階層絞り込み */}
+          {metaTable === "companies" && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <select
+                value={metaFilterCatId}
+                onChange={(e) => {
+                  setMetaFilterCatId(e.target.value);
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">見出し区分で絞り込み（すべて表示）</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+
+              <select
+                value={metaTargetId}
+                onChange={(e) => handleMetaTargetChange(e.target.value)}
+                className="rounded border px-3 py-2 text-sm font-medium"
+              >
+                <option value="">鉄道会社を選択（{metaFilteredCompanies.length}件）</option>
+                {metaFilteredCompanies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {metaTable === "series" && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <select
+                value={metaFilterCompId}
+                onChange={(e) => {
+                  setMetaFilterCompId(e.target.value);
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">鉄道会社で絞り込み（すべて表示）</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+
+              <select
+                value={metaTargetId}
+                onChange={(e) => handleMetaTargetChange(e.target.value)}
+                className="rounded border px-3 py-2 text-sm font-medium"
+              >
+                <option value="">形式を選択（{metaFilteredSeries.length}件）</option>
+                {metaFilteredSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {metaFilterCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {metaTable === "units" && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <select
+                value={metaFilterCompId}
+                onChange={(e) => {
+                  setMetaFilterCompId(e.target.value);
+                  setMetaFilterSerId("");
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社で絞り込み</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+
+              <select
+                value={metaFilterSerId}
+                onChange={(e) => {
+                  setMetaFilterSerId(e.target.value);
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">2. 形式で絞り込み</option>
+                {metaFilteredSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {metaFilterCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={metaTargetId}
+                onChange={(e) => handleMetaTargetChange(e.target.value)}
+                className="rounded border px-3 py-2 text-sm font-medium"
+              >
+                <option value="">3. 編成 / 車両を選択（{metaFilteredUnits.length}件）</option>
+                {metaFilteredUnits.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {metaFilterSerId ? u.name : getUnitFullLabel(u)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {metaTable === "cars" && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <select
+                value={metaFilterCompId}
+                onChange={(e) => {
+                  setMetaFilterCompId(e.target.value);
+                  setMetaFilterSerId("");
+                  setMetaFilterUnitId("");
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社で絞り込み</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+
+              <select
+                value={metaFilterSerId}
+                onChange={(e) => {
+                  setMetaFilterSerId(e.target.value);
+                  setMetaFilterUnitId("");
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">2. 形式で絞り込み（編成ページのみ）</option>
+                {metaFilteredSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {metaFilterCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={metaFilterUnitId}
+                onChange={(e) => {
+                  setMetaFilterUnitId(e.target.value);
+                  setMetaTargetId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">3. 編成で絞り込み</option>
+                {metaFilteredUnits.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {metaFilterSerId ? u.name : getUnitFullLabel(u)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={metaTargetId}
+                onChange={(e) => handleMetaTargetChange(e.target.value)}
+                className="rounded border px-3 py-2 text-sm font-medium"
+              >
+                <option value="">4. 個別車両を選択（{metaFilteredCars.length}件）</option>
+                {metaFilteredCars.map((c) => {
+                  const parentUnit = unitMap.get(c.unit_id);
+                  const prefix =
+                    !metaFilterUnitId && parentUnit ? `${getUnitFullLabel(parentUnit)} / ` : "";
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {prefix}
+                      {c.position}号車: {c.car_number}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           {metaTargetId && (
-            <div className="space-y-3">
+            <div className="space-y-3 border-t pt-4">
               <textarea
                 placeholder="自由記述欄（解説や特徴など）"
                 rows={4}
