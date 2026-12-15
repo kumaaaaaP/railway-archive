@@ -27,6 +27,32 @@ export default function AdminPage() {
   const [units, setUnits] = useState<Unit[]>([]);
   const [cars, setCars] = useState<Car[]>([]);
 
+  // 既存データ編集用ドラフト状態
+  const [editCategories, setEditCategories] = useState<
+    Record<string, { name: string; sort_order: number }>
+  >({});
+  const [editCompanies, setEditCompanies] = useState<
+    Record<string, { category_id: string; name: string; slug: string; sort_order: number }>
+  >({});
+  const [editSeries, setEditSeries] = useState<
+    Record<
+      string,
+      {
+        company_id: string;
+        name: string;
+        slug: string;
+        unit_type: "formation" | "vehicle";
+        sort_order: number;
+      }
+    >
+  >({});
+  const [editDepots, setEditDepots] = useState<
+    Record<string, { series_id: string; name: string; sort_order: number }>
+  >({});
+  const [editUnits, setEditUnits] = useState<
+    Record<string, { depot_id: string; name: string; sort_order: number }>
+  >({});
+
   function showDbError(action: string, error: DbError): boolean {
     if (!error) return false;
     const text = [
@@ -40,6 +66,10 @@ export default function AdminPage() {
     setErrorMsg(text);
     alert(text);
     return true;
+  }
+
+  function safeInt(val: number): number {
+    return Number.isNaN(val) ? 0 : Math.trunc(val);
   }
 
   async function loadAll() {
@@ -65,11 +95,73 @@ export default function AdminPage() {
         showDbError("データ読み込み", firstErr);
       }
 
-      if (c1.data) setCategories(c1.data);
-      if (c2.data) setCompanies(c2.data);
-      if (s1.data) setSeriesList(s1.data);
-      if (d1.data) setDepots(d1.data);
-      if (u1.data) setUnits(u1.data);
+      if (c1.data) {
+        setCategories(c1.data);
+        const draft: Record<string, { name: string; sort_order: number }> = {};
+        c1.data.forEach((c) => {
+          draft[c.id] = { name: c.name, sort_order: c.sort_order };
+        });
+        setEditCategories(draft);
+      }
+      if (c2.data) {
+        setCompanies(c2.data);
+        const draft: Record<
+          string,
+          { category_id: string; name: string; slug: string; sort_order: number }
+        > = {};
+        c2.data.forEach((c) => {
+          draft[c.id] = {
+            category_id: c.category_id,
+            name: c.name,
+            slug: c.slug,
+            sort_order: c.sort_order,
+          };
+        });
+        setEditCompanies(draft);
+      }
+      if (s1.data) {
+        setSeriesList(s1.data);
+        const draft: Record<
+          string,
+          {
+            company_id: string;
+            name: string;
+            slug: string;
+            unit_type: "formation" | "vehicle";
+            sort_order: number;
+          }
+        > = {};
+        s1.data.forEach((s) => {
+          draft[s.id] = {
+            company_id: s.company_id,
+            name: s.name,
+            slug: s.slug,
+            unit_type: s.unit_type as "formation" | "vehicle",
+            sort_order: s.sort_order,
+          };
+        });
+        setEditSeries(draft);
+      }
+      if (d1.data) {
+        setDepots(d1.data);
+        const draft: Record<string, { series_id: string; name: string; sort_order: number }> = {};
+        d1.data.forEach((d) => {
+          draft[d.id] = { series_id: d.series_id, name: d.name, sort_order: d.sort_order };
+        });
+        setEditDepots(draft);
+      }
+      if (u1.data) {
+        setUnits(u1.data);
+        const draft: Record<string, { depot_id: string; name: string; sort_order: number }> = {};
+        u1.data.forEach((u) => {
+          draft[u.id] = {
+            depot_id: u.depot_id ?? "",
+            name: u.name,
+            sort_order: u.sort_order,
+          };
+        });
+        setEditUnits(draft);
+      }
       if (car1.data) setCars(car1.data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -188,6 +280,21 @@ export default function AdminPage() {
     }
   }
 
+  const filteredCompanies = compCatId
+    ? companies.filter((c) => c.category_id === compCatId)
+    : companies;
+  const filteredSeries = serCompId
+    ? seriesList.filter((s) => s.company_id === serCompId)
+    : seriesList;
+  const filteredDepots = depotSerId
+    ? depots.filter((d) => d.series_id === depotSerId)
+    : depots;
+  const filteredUnits = units.filter((u) => {
+    if (unitSerId && u.series_id !== unitSerId) return false;
+    if (unitDepotId && u.depot_id !== unitDepotId) return false;
+    return true;
+  });
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -242,221 +349,637 @@ export default function AdminPage() {
         ))}
       </div>
 
-      {/* TAB 1: 階層登録 */}
+      {/* TAB 1: 階層登録 & 編集・削除 */}
       {tab === "hierarchy" && (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-          {/* 見出し区分 */}
-          <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">見出し区分（JR・地方私鉄・海外国名）</h2>
-            <input
-              placeholder="例: JR / 関西大手私鉄 / フィンランド"
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <input
-              type="number"
-              placeholder="表示順 (0, 1, 2...)"
-              value={catOrder}
-              onChange={(e) => setCatOrder(Number(e.target.value))}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <button
-              onClick={async () => {
-                setErrorMsg(null);
-                if (!catName.trim()) {
-                  alert("見出し名を入力してください");
-                  return;
-                }
-                const { error } = await supabase
-                  .from("categories")
-                  .insert({ name: catName.trim(), sort_order: catOrder });
-                if (showDbError("見出し追加", error)) return;
-                setCatName("");
-                await loadAll();
-                alert("見出しを追加しました！");
-              }}
-              className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
-            >
-              見出しを追加
-            </button>
+          {/* 1-1. 見出し区分 */}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div className="space-y-3">
+              <h2 className="font-bold">見出し区分（JR・地方私鉄・海外国名）</h2>
+              <input
+                placeholder="例: JR / 関西大手私鉄 / フィンランド"
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                placeholder="表示順 (10, 20, 30...)"
+                value={catOrder}
+                onChange={(e) => setCatOrder(Number(e.target.value))}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <button
+                onClick={async () => {
+                  setErrorMsg(null);
+                  if (!catName.trim()) {
+                    alert("見出し名を入力してください");
+                    return;
+                  }
+                  const { error } = await supabase
+                    .from("categories")
+                    .insert({ name: catName.trim(), sort_order: safeInt(catOrder) });
+                  if (showDbError("見出し追加", error)) return;
+                  setCatName("");
+                  await loadAll();
+                  alert("見出しを追加しました！");
+                }}
+                className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
+              >
+                見出しを追加
+              </button>
+            </div>
+
+            {categories.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-xs font-bold text-slate-600">
+                  登録済みの見出し編集・削除（{categories.length}件）
+                </div>
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {categories.map((c) => {
+                    const draft = editCategories[c.id] ?? { name: c.name, sort_order: c.sort_order };
+                    return (
+                      <div key={c.id} className="flex items-center gap-1.5 rounded bg-slate-50 p-2">
+                        <input
+                          type="number"
+                          title="表示順"
+                          value={draft.sort_order}
+                          onChange={(e) =>
+                            setEditCategories({
+                              ...editCategories,
+                              [c.id]: { ...draft, sort_order: Number(e.target.value) },
+                            })
+                          }
+                          className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                        />
+                        <input
+                          value={draft.name}
+                          onChange={(e) =>
+                            setEditCategories({
+                              ...editCategories,
+                              [c.id]: { ...draft, name: e.target.value },
+                            })
+                          }
+                          className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs"
+                        />
+                        <button
+                          onClick={async () => {
+                            setErrorMsg(null);
+                            if (!draft.name.trim()) return;
+                            const { error } = await supabase
+                              .from("categories")
+                              .update({
+                                name: draft.name.trim(),
+                                sort_order: safeInt(draft.sort_order),
+                              })
+                              .eq("id", c.id);
+                            if (showDbError("見出し更新", error)) return;
+                            await loadAll();
+                            alert("見出しを更新しました");
+                          }}
+                          className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
+                        >
+                          保存
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (
+                              !window.confirm(
+                                `見出し「${c.name}」を削除しますか？\n※配下の会社・形式・編成・写真もすべて削除されます。`
+                              )
+                            )
+                              return;
+                            setErrorMsg(null);
+                            const { error } = await supabase
+                              .from("categories")
+                              .delete()
+                              .eq("id", c.id);
+                            if (showDbError("見出し削除", error)) return;
+                            if (compCatId === c.id) setCompCatId("");
+                            await loadAll();
+                            alert("見出しを削除しました");
+                          }}
+                          className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
+                        >
+                          削除
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 鉄道会社 */}
-          <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">鉄道会社の追加</h2>
-            <select
-              value={compCatId}
-              onChange={(e) => setCompCatId(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            >
-              <option value="">見出し区分を選択（現在 {categories.length}件）</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <input
-              placeholder="会社名（例: JR西日本）"
-              value={compName}
-              onChange={(e) => setCompName(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="URLスラッグ（半角英数字 例: jr-west）"
-              value={compSlug}
-              onChange={(e) => setCompSlug(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <input
-              type="number"
-              placeholder="表示順"
-              value={compOrder}
-              onChange={(e) => setCompOrder(Number(e.target.value))}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <button
-              onClick={async () => {
-                setErrorMsg(null);
-                if (!compCatId || !compName.trim() || !compSlug.trim()) {
-                  alert("見出し区分・会社名・URLスラッグをすべて入力してください");
-                  return;
-                }
-                const { error } = await supabase.from("companies").insert({
-                  category_id: compCatId,
-                  name: compName.trim(),
-                  slug: compSlug.trim(),
-                  sort_order: compOrder,
-                });
-                if (showDbError("会社追加", error)) return;
-                setCompName("");
-                setCompSlug("");
-                await loadAll();
-                alert("鉄道会社を追加しました！");
-              }}
-              className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
-            >
-              会社を追加
-            </button>
+          {/* 1-2. 鉄道会社 */}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div className="space-y-3">
+              <h2 className="font-bold">鉄道会社の追加</h2>
+              <select
+                value={compCatId}
+                onChange={(e) => setCompCatId(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              >
+                <option value="">見出し区分を選択（現在 {categories.length}件）</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+              <input
+                placeholder="会社名（例: JR西日本）"
+                value={compName}
+                onChange={(e) => setCompName(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="URLスラッグ（半角英数字 例: jr-west）"
+                value={compSlug}
+                onChange={(e) => setCompSlug(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                placeholder="表示順"
+                value={compOrder}
+                onChange={(e) => setCompOrder(Number(e.target.value))}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <button
+                onClick={async () => {
+                  setErrorMsg(null);
+                  if (!compCatId || !compName.trim() || !compSlug.trim()) {
+                    alert("見出し区分・会社名・URLスラッグをすべて入力してください");
+                    return;
+                  }
+                  const { error } = await supabase.from("companies").insert({
+                    category_id: compCatId,
+                    name: compName.trim(),
+                    slug: compSlug.trim(),
+                    sort_order: safeInt(compOrder),
+                  });
+                  if (showDbError("会社追加", error)) return;
+                  setCompName("");
+                  setCompSlug("");
+                  await loadAll();
+                  alert("鉄道会社を追加しました！");
+                }}
+                className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
+              >
+                会社を追加
+              </button>
+            </div>
+
+            {filteredCompanies.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-xs font-bold text-slate-600">
+                  登録済みの会社編集・削除（{compCatId ? "選択区分内 " : "全"}
+                  {filteredCompanies.length}件）
+                </div>
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {filteredCompanies.map((c) => {
+                    const draft = editCompanies[c.id] ?? {
+                      category_id: c.category_id,
+                      name: c.name,
+                      slug: c.slug,
+                      sort_order: c.sort_order,
+                    };
+                    return (
+                      <div key={c.id} className="space-y-1.5 rounded bg-slate-50 p-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            title="表示順"
+                            value={draft.sort_order}
+                            onChange={(e) =>
+                              setEditCompanies({
+                                ...editCompanies,
+                                [c.id]: { ...draft, sort_order: Number(e.target.value) },
+                              })
+                            }
+                            className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            value={draft.name}
+                            onChange={(e) =>
+                              setEditCompanies({
+                                ...editCompanies,
+                                [c.id]: { ...draft, name: e.target.value },
+                              })
+                            }
+                            className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <button
+                            onClick={async () => {
+                              setErrorMsg(null);
+                              if (!draft.name.trim() || !draft.slug.trim()) return;
+                              const { error } = await supabase
+                                .from("companies")
+                                .update({
+                                  category_id: draft.category_id,
+                                  name: draft.name.trim(),
+                                  slug: draft.slug.trim(),
+                                  sort_order: safeInt(draft.sort_order),
+                                })
+                                .eq("id", c.id);
+                              if (showDbError("会社更新", error)) return;
+                              await loadAll();
+                              alert("会社を更新しました");
+                            }}
+                            className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
+                          >
+                            保存
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `会社「${c.name}」を削除しますか？\n※配下の形式・編成・写真もすべて削除されます。`
+                                )
+                              )
+                                return;
+                              setErrorMsg(null);
+                              const { error } = await supabase
+                                .from("companies")
+                                .delete()
+                                .eq("id", c.id);
+                              if (showDbError("会社削除", error)) return;
+                              if (serCompId === c.id) setSerCompId("");
+                              await loadAll();
+                              alert("会社を削除しました");
+                            }}
+                            className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
+                          >
+                            削除
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={draft.category_id}
+                            onChange={(e) =>
+                              setEditCompanies({
+                                ...editCompanies,
+                                [c.id]: { ...draft, category_id: e.target.value },
+                              })
+                            }
+                            className="w-1/2 rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                          >
+                            {categories.map((cat) => (
+                              <option key={cat.id} value={cat.id}>{cat.name}</option>
+                            ))}
+                          </select>
+                          <input
+                            placeholder="slug"
+                            value={draft.slug}
+                            onChange={(e) =>
+                              setEditCompanies({
+                                ...editCompanies,
+                                [c.id]: { ...draft, slug: e.target.value },
+                              })
+                            }
+                            className="w-1/2 rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 形式 */}
-          <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">形式の追加</h2>
-            <select
-              value={serCompId}
-              onChange={(e) => setSerCompId(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            >
-              <option value="">鉄道会社を選択</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <input
-              placeholder="形式名（例: 223系 / EF65形）"
-              value={serName}
-              onChange={(e) => setSerName(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="URLスラッグ（半角英数字 例: jr-west-223）"
-              value={serSlug}
-              onChange={(e) => setSerSlug(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <select
-              value={serType}
-              onChange={(e) => setSerType(e.target.value as "formation" | "vehicle")}
-              className="w-full rounded border px-3 py-2 text-sm"
-            >
-              <option value="formation">編成ページ（電車・気動車など編成表あり）</option>
-              <option value="vehicle">車両ページ（機関車・貨車など単行車両）</option>
-            </select>
-            <input
-              type="number"
-              placeholder="表示順"
-              value={serOrder}
-              onChange={(e) => setSerOrder(Number(e.target.value))}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <button
-              onClick={async () => {
-                setErrorMsg(null);
-                if (!serCompId || !serName.trim() || !serSlug.trim()) {
-                  alert("鉄道会社・形式名・URLスラッグをすべて入力してください");
-                  return;
-                }
-                const { error } = await supabase.from("series").insert({
-                  company_id: serCompId,
-                  name: serName.trim(),
-                  slug: serSlug.trim(),
-                  unit_type: serType,
-                  sort_order: serOrder,
-                });
-                if (showDbError("形式追加", error)) return;
-                setSerName("");
-                setSerSlug("");
-                await loadAll();
-                alert("形式を追加しました！");
-              }}
-              className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
-            >
-              形式を追加
-            </button>
+          {/* 1-3. 形式 */}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div className="space-y-3">
+              <h2 className="font-bold">形式の追加</h2>
+              <select
+                value={serCompId}
+                onChange={(e) => setSerCompId(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              >
+                <option value="">鉄道会社を選択</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+              <input
+                placeholder="形式名（例: 223系 / EF65形）"
+                value={serName}
+                onChange={(e) => setSerName(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="URLスラッグ（半角英数字 例: jr-west-223）"
+                value={serSlug}
+                onChange={(e) => setSerSlug(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <select
+                value={serType}
+                onChange={(e) => setSerType(e.target.value as "formation" | "vehicle")}
+                className="w-full rounded border px-3 py-2 text-sm"
+              >
+                <option value="formation">編成ページ（電車・気動車など編成表あり）</option>
+                <option value="vehicle">車両ページ（機関車・貨車など単行車両）</option>
+              </select>
+              <input
+                type="number"
+                placeholder="表示順"
+                value={serOrder}
+                onChange={(e) => setSerOrder(Number(e.target.value))}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <button
+                onClick={async () => {
+                  setErrorMsg(null);
+                  if (!serCompId || !serName.trim() || !serSlug.trim()) {
+                    alert("鉄道会社・形式名・URLスラッグをすべて入力してください");
+                    return;
+                  }
+                  const { error } = await supabase.from("series").insert({
+                    company_id: serCompId,
+                    name: serName.trim(),
+                    slug: serSlug.trim(),
+                    unit_type: serType,
+                    sort_order: safeInt(serOrder),
+                  });
+                  if (showDbError("形式追加", error)) return;
+                  setSerName("");
+                  setSerSlug("");
+                  await loadAll();
+                  alert("形式を追加しました！");
+                }}
+                className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
+              >
+                形式を追加
+              </button>
+            </div>
+
+            {filteredSeries.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-xs font-bold text-slate-600">
+                  登録済みの形式編集・削除（{serCompId ? "選択会社内 " : "全"}
+                  {filteredSeries.length}件）
+                </div>
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {filteredSeries.map((s) => {
+                    const draft = editSeries[s.id] ?? {
+                      company_id: s.company_id,
+                      name: s.name,
+                      slug: s.slug,
+                      unit_type: s.unit_type as "formation" | "vehicle",
+                      sort_order: s.sort_order,
+                    };
+                    return (
+                      <div key={s.id} className="space-y-1.5 rounded bg-slate-50 p-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            title="表示順"
+                            value={draft.sort_order}
+                            onChange={(e) =>
+                              setEditSeries({
+                                ...editSeries,
+                                [s.id]: { ...draft, sort_order: Number(e.target.value) },
+                              })
+                            }
+                            className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            value={draft.name}
+                            onChange={(e) =>
+                              setEditSeries({
+                                ...editSeries,
+                                [s.id]: { ...draft, name: e.target.value },
+                              })
+                            }
+                            className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <button
+                            onClick={async () => {
+                              setErrorMsg(null);
+                              if (!draft.name.trim() || !draft.slug.trim()) return;
+                              const { error } = await supabase
+                                .from("series")
+                                .update({
+                                  name: draft.name.trim(),
+                                  slug: draft.slug.trim(),
+                                  unit_type: draft.unit_type,
+                                  sort_order: safeInt(draft.sort_order),
+                                })
+                                .eq("id", s.id);
+                              if (showDbError("形式更新", error)) return;
+                              await loadAll();
+                              alert("形式を更新しました");
+                            }}
+                            className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
+                          >
+                            保存
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `形式「${s.name}」を削除しますか？\n※この形式に紐づく編成・写真もすべて削除されます。`
+                                )
+                              )
+                                return;
+                              setErrorMsg(null);
+                              const { error } = await supabase
+                                .from("series")
+                                .delete()
+                                .eq("id", s.id);
+                              if (showDbError("形式削除", error)) return;
+                              if (depotSerId === s.id) setDepotSerId("");
+                              if (unitSerId === s.id) setUnitSerId("");
+                              await loadAll();
+                              alert("形式を削除しました");
+                            }}
+                            className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
+                          >
+                            削除
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={draft.unit_type}
+                            onChange={(e) =>
+                              setEditSeries({
+                                ...editSeries,
+                                [s.id]: {
+                                  ...draft,
+                                  unit_type: e.target.value as "formation" | "vehicle",
+                                },
+                              })
+                            }
+                            className="w-1/2 rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                          >
+                            <option value="formation">編成ページ</option>
+                            <option value="vehicle">車両ページ</option>
+                          </select>
+                          <input
+                            placeholder="slug"
+                            value={draft.slug}
+                            onChange={(e) =>
+                              setEditSeries({
+                                ...editSeries,
+                                [s.id]: { ...draft, slug: e.target.value },
+                              })
+                            }
+                            className="w-1/2 rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 所属区所 */}
-          <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">所属区所（タブ）の追加</h2>
-            <select
-              value={depotSerId}
-              onChange={(e) => setDepotSerId(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            >
-              <option value="">形式を選択</option>
-              {seriesList.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
-            <input
-              placeholder="所属名（例: 網干総合車両所 / 吹田機関区）"
-              value={depotName}
-              onChange={(e) => setDepotName(e.target.value)}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <input
-              type="number"
-              placeholder="タブ表示順"
-              value={depotOrder}
-              onChange={(e) => setDepotOrder(Number(e.target.value))}
-              className="w-full rounded border px-3 py-2 text-sm"
-            />
-            <button
-              onClick={async () => {
-                setErrorMsg(null);
-                if (!depotSerId || !depotName.trim()) {
-                  alert("形式と所属名を入力してください");
-                  return;
-                }
-                const { error } = await supabase.from("depots").insert({
-                  series_id: depotSerId,
-                  name: depotName.trim(),
-                  sort_order: depotOrder,
-                });
-                if (showDbError("所属追加", error)) return;
-                setDepotName("");
-                await loadAll();
-                alert("所属を追加しました！");
-              }}
-              className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
-            >
-              所属を追加
-            </button>
+          {/* 1-4. 所属区所 */}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div className="space-y-3">
+              <h2 className="font-bold">所属区所（タブ）の追加</h2>
+              <select
+                value={depotSerId}
+                onChange={(e) => setDepotSerId(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              >
+                <option value="">形式を選択</option>
+                {seriesList.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+              <input
+                placeholder="所属名（例: 網干総合車両所 / 吹田機関区）"
+                value={depotName}
+                onChange={(e) => setDepotName(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                placeholder="タブ表示順"
+                value={depotOrder}
+                onChange={(e) => setDepotOrder(Number(e.target.value))}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
+              <button
+                onClick={async () => {
+                  setErrorMsg(null);
+                  if (!depotSerId || !depotName.trim()) {
+                    alert("形式と所属名を入力してください");
+                    return;
+                  }
+                  const { error } = await supabase.from("depots").insert({
+                    series_id: depotSerId,
+                    name: depotName.trim(),
+                    sort_order: safeInt(depotOrder),
+                  });
+                  if (showDbError("所属追加", error)) return;
+                  setDepotName("");
+                  await loadAll();
+                  alert("所属を追加しました！");
+                }}
+                className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
+              >
+                所属を追加
+              </button>
+            </div>
+
+            {filteredDepots.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-xs font-bold text-slate-600">
+                  登録済みの所属編集・削除（{depotSerId ? "選択形式内 " : "全"}
+                  {filteredDepots.length}件）
+                </div>
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {filteredDepots.map((d) => {
+                    const draft = editDepots[d.id] ?? {
+                      series_id: d.series_id,
+                      name: d.name,
+                      sort_order: d.sort_order,
+                    };
+                    const parentSeries = seriesList.find((s) => s.id === d.series_id);
+                    return (
+                      <div key={d.id} className="space-y-1 rounded bg-slate-50 p-2">
+                        {!depotSerId && parentSeries && (
+                          <div className="text-[11px] text-slate-500">{parentSeries.name}</div>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            title="表示順"
+                            value={draft.sort_order}
+                            onChange={(e) =>
+                              setEditDepots({
+                                ...editDepots,
+                                [d.id]: { ...draft, sort_order: Number(e.target.value) },
+                              })
+                            }
+                            className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <input
+                            value={draft.name}
+                            onChange={(e) =>
+                              setEditDepots({
+                                ...editDepots,
+                                [d.id]: { ...draft, name: e.target.value },
+                              })
+                            }
+                            className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs"
+                          />
+                          <button
+                            onClick={async () => {
+                              setErrorMsg(null);
+                              if (!draft.name.trim()) return;
+                              const { error } = await supabase
+                                .from("depots")
+                                .update({
+                                  name: draft.name.trim(),
+                                  sort_order: safeInt(draft.sort_order),
+                                })
+                                .eq("id", d.id);
+                              if (showDbError("所属更新", error)) return;
+                              await loadAll();
+                              alert("所属を更新しました");
+                            }}
+                            className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
+                          >
+                            保存
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `所属「${d.name}」を削除しますか？\n（※紐づいていた編成は「所属なし」になり消えません）`
+                                )
+                              )
+                                return;
+                              setErrorMsg(null);
+                              const { error } = await supabase
+                                .from("depots")
+                                .delete()
+                                .eq("id", d.id);
+                              if (showDbError("所属削除", error)) return;
+                              await loadAll();
+                              alert("所属を削除しました");
+                            }}
+                            className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
+                          >
+                            削除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* TAB 2: 連番一括登録 & 現存/非現存の切り替え */}
+      {/* TAB 2: 連番一括登録 & 現存/非現存・編集・削除 */}
       {tab === "units" && (
         <div className="space-y-6">
           <div className="rounded-lg border bg-white p-4 space-y-4">
@@ -464,10 +987,13 @@ export default function AdminPage() {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <select
                 value={unitSerId}
-                onChange={(e) => setUnitSerId(e.target.value)}
+                onChange={(e) => {
+                  setUnitSerId(e.target.value);
+                  setUnitDepotId("");
+                }}
                 className="rounded border px-3 py-2 text-sm"
               >
-                <option value="">形式を選択</option>
+                <option value="">形式を選択（下の編集一覧も絞り込み）</option>
                 {seriesList.map((s) => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
@@ -517,12 +1043,13 @@ export default function AdminPage() {
                   alert("形式と編成番号を入力してください");
                   return;
                 }
+                const startOrder = safeInt(startSortOrder);
                 const rows = expandedPreview.map((name, idx) => ({
                   series_id: unitSerId,
                   depot_id: unitDepotId || null,
                   name,
                   is_active: true,
-                  sort_order: startSortOrder + idx,
+                  sort_order: startOrder + idx,
                 }));
                 const { error } = await supabase.from("units").insert(rows);
                 if (showDbError("一括登録", error)) return;
@@ -537,32 +1064,139 @@ export default function AdminPage() {
           </div>
 
           <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">現存 / 非現存の切り替え</h2>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
-              {units
-                .filter((u) => !unitSerId || u.series_id === unitSerId)
-                .map((u) => (
-                  <button
+            <h2 className="font-bold">
+              登録済み編成の現存切替・編集・削除（{filteredUnits.length}件）
+            </h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredUnits.map((u) => {
+                const draft = editUnits[u.id] ?? {
+                  depot_id: u.depot_id ?? "",
+                  name: u.name,
+                  sort_order: u.sort_order,
+                };
+                const unitDepots = depots.filter((d) => d.series_id === u.series_id);
+                return (
+                  <div
                     key={u.id}
-                    onClick={async () => {
-                      setErrorMsg(null);
-                      const { error } = await supabase
-                        .from("units")
-                        .update({ is_active: !u.is_active })
-                        .eq("id", u.id);
-                      if (showDbError("現存切替", error)) return;
-                      await loadAll();
-                    }}
-                    className={`rounded border px-3 py-2 text-left text-xs ${
+                    className={`space-y-2 rounded-lg border p-3 ${
                       u.is_active
-                        ? "border-emerald-400 bg-emerald-50 text-emerald-900"
-                        : "border-slate-300 bg-slate-200 text-slate-600"
+                        ? "border-emerald-300 bg-emerald-50/40"
+                        : "border-slate-300 bg-slate-100"
                     }`}
                   >
-                    <div className="font-bold">{u.name}</div>
-                    <div>{u.is_active ? "現存（クリックで切替）" : "非現存（クリックで切替）"}</div>
-                  </button>
-                ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        {u.is_active ? "● 現存" : "○ 非現存"}
+                      </span>
+                      <button
+                        onClick={async () => {
+                          setErrorMsg(null);
+                          const { error } = await supabase
+                            .from("units")
+                            .update({ is_active: !u.is_active })
+                            .eq("id", u.id);
+                          if (showDbError("現存切替", error)) return;
+                          await loadAll();
+                        }}
+                        className={`rounded px-2.5 py-1 text-xs font-medium ${
+                          u.is_active
+                            ? "bg-emerald-600 text-white"
+                            : "bg-slate-600 text-white"
+                        }`}
+                      >
+                        {u.is_active ? "非現存にする" : "現存に戻す"}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        title="表示順"
+                        value={draft.sort_order}
+                        onChange={(e) =>
+                          setEditUnits({
+                            ...editUnits,
+                            [u.id]: { ...draft, sort_order: Number(e.target.value) },
+                          })
+                        }
+                        className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                      />
+                      <input
+                        value={draft.name}
+                        onChange={(e) =>
+                          setEditUnits({
+                            ...editUnits,
+                            [u.id]: { ...draft, name: e.target.value },
+                          })
+                        }
+                        className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs font-bold"
+                      />
+                    </div>
+
+                    {unitDepots.length > 0 && (
+                      <select
+                        value={draft.depot_id}
+                        onChange={(e) =>
+                          setEditUnits({
+                            ...editUnits,
+                            [u.id]: { ...draft, depot_id: e.target.value },
+                          })
+                        }
+                        className="w-full rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                      >
+                        <option value="">所属なし</option>
+                        {unitDepots.map((d) => (
+                          <option key={d.id} value={d.id}>{d.name}</option>
+                        ))}
+                      </select>
+                    )}
+
+                    <div className="flex justify-end gap-1.5 pt-1">
+                      <button
+                        onClick={async () => {
+                          setErrorMsg(null);
+                          if (!draft.name.trim()) return;
+                          const { error } = await supabase
+                            .from("units")
+                            .update({
+                              name: draft.name.trim(),
+                              depot_id: draft.depot_id || null,
+                              sort_order: safeInt(draft.sort_order),
+                            })
+                            .eq("id", u.id);
+                          if (showDbError("編成更新", error)) return;
+                          await loadAll();
+                          alert("編成情報を更新しました");
+                        }}
+                        className="rounded bg-blue-600 px-3 py-1 text-xs text-white"
+                      >
+                        保存
+                      </button>
+                      <button
+                        onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `「${u.name}」を削除しますか？\n※この編成に紐づく編成表や写真データも削除されます。`
+                            )
+                          )
+                            return;
+                          setErrorMsg(null);
+                          const { error } = await supabase
+                            .from("units")
+                            .delete()
+                            .eq("id", u.id);
+                          if (showDbError("編成削除", error)) return;
+                          await loadAll();
+                          alert("削除しました");
+                        }}
+                        className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-600"
+                      >
+                        削除
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
