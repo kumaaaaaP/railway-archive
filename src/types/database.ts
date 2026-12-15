@@ -60,6 +60,8 @@ export type Car = {
   car_number: string;
   car_type: string;
   position: number;
+  has_page: boolean;
+  merged_into_car_id: string | null;
   description: string;
   links: ExternalLink[];
   created_at: string;
