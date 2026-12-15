@@ -13,21 +13,31 @@ type DbError = {
   hint?: string;
 } | null;
 
+type EditableCarRow = {
+  id?: string;
+  car_number: string;
+  car_type: string;
+  has_page: boolean;
+  merged_into_car_id?: string | null;
+};
+
+const UNITS_PAGE_SIZE = 200;
+
 export default function AdminPage() {
   const supabase = createClient();
-  const [tab, setTab] = useState<"hierarchy" | "units" | "formation" | "photos" | "meta">("hierarchy");
+  const [tab, setTab] = useState<
+    "hierarchy" | "units" | "formation" | "merge" | "photos" | "meta"
+  >("hierarchy");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string>("確認中...");
 
-  // マスターデータ状態
+  // 共通マスターデータ（区分・会社・形式・所属）
   const [categories, setCategories] = useState<Category[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [depots, setDepots] = useState<Depot[]>([]);
-  const [units, setUnits] = useState<Unit[]>([]);
-  const [cars, setCars] = useState<Car[]>([]);
 
-  // 既存データ編集用ドラフト状態
+  // 既存マスターデータ編集用ドラフト状態
   const [editCategories, setEditCategories] = useState<
     Record<string, { name: string; sort_order: number }>
   >({});
@@ -50,10 +60,8 @@ export default function AdminPage() {
   const [editDepots, setEditDepots] = useState<
     Record<string, { series_id: string; name: string; sort_order: number }>
   >({});
-  const [editUnits, setEditUnits] = useState<
-    Record<string, { depot_id: string; name: string; sort_order: number }>
-  >({});
 
+  // エラー表示ヘルパー
   function showDbError(action: string, error: DbError): boolean {
     if (!error) return false;
     const text = [
@@ -73,7 +81,33 @@ export default function AdminPage() {
     return Number.isNaN(val) ? 0 : Math.trunc(val);
   }
 
-  async function loadAll() {
+  // ID逆引きマップ
+  const companyMap = useMemo(() => {
+    const m = new Map<string, Company>();
+    companies.forEach((c) => m.set(c.id, c));
+    return m;
+  }, [companies]);
+
+  const seriesMap = useMemo(() => {
+    const m = new Map<string, Series>();
+    seriesList.forEach((s) => m.set(s.id, s));
+    return m;
+  }, [seriesList]);
+
+  function getSeriesFullLabel(s: Series): string {
+    const comp = companyMap.get(s.company_id);
+    return comp ? `[${comp.name}] ${s.name}` : s.name;
+  }
+
+  function getUnitFullLabel(u: Unit): string {
+    const ser = seriesMap.get(u.series_id);
+    if (!ser) return u.name;
+    const comp = companyMap.get(ser.company_id);
+    return comp ? `[${comp.name} / ${ser.name}] ${u.name}` : `[${ser.name}] ${u.name}`;
+  }
+
+  // マスターデータ初期読み込み
+  async function loadMasterData() {
     try {
       const { data: userData, error: userErr } = await supabase.auth.getUser();
       if (userErr) {
@@ -82,18 +116,16 @@ export default function AdminPage() {
         setUserEmail(userData.user?.email ?? "未ログイン（認証なし）");
       }
 
-      const [c1, c2, s1, d1, u1, car1] = await Promise.all([
+      const [c1, c2, s1, d1] = await Promise.all([
         supabase.from("categories").select("*").order("sort_order"),
         supabase.from("companies").select("*").order("sort_order"),
         supabase.from("series").select("*").order("sort_order"),
         supabase.from("depots").select("*").order("sort_order"),
-        supabase.from("units").select("*").order("sort_order"),
-        supabase.from("cars").select("*").order("position"),
       ]);
 
-      const firstErr = c1.error || c2.error || s1.error || d1.error || u1.error || car1.error;
+      const firstErr = c1.error || c2.error || s1.error || d1.error;
       if (firstErr) {
-        showDbError("データ読み込み", firstErr);
+        showDbError("マスターデータ読み込み", firstErr);
       }
 
       if (c1.data) {
@@ -153,19 +185,6 @@ export default function AdminPage() {
         });
         setEditDepots(draft);
       }
-      if (u1.data) {
-        setUnits(u1.data);
-        const draft: Record<string, { depot_id: string; name: string; sort_order: number }> = {};
-        u1.data.forEach((u) => {
-          draft[u.id] = {
-            depot_id: u.depot_id ?? "",
-            name: u.name,
-            sort_order: u.sort_order,
-          };
-        });
-        setEditUnits(draft);
-      }
-      if (car1.data) setCars(car1.data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(`【通信・設定エラー】${msg}`);
@@ -174,41 +193,12 @@ export default function AdminPage() {
   }
 
   useEffect(() => {
-    loadAll();
+    loadMasterData();
   }, []);
 
-  // ID逆引き用マップ（選択肢に「会社名 / 形式名」を表示するため）
-  const companyMap = useMemo(() => {
-    const m = new Map<string, Company>();
-    companies.forEach((c) => m.set(c.id, c));
-    return m;
-  }, [companies]);
-
-  const seriesMap = useMemo(() => {
-    const m = new Map<string, Series>();
-    seriesList.forEach((s) => m.set(s.id, s));
-    return m;
-  }, [seriesList]);
-
-  const unitMap = useMemo(() => {
-    const m = new Map<string, Unit>();
-    units.forEach((u) => m.set(u.id, u));
-    return m;
-  }, [units]);
-
-  function getSeriesFullLabel(s: Series): string {
-    const comp = companyMap.get(s.company_id);
-    return comp ? `[${comp.name}] ${s.name}` : s.name;
-  }
-
-  function getUnitFullLabel(u: Unit): string {
-    const ser = seriesMap.get(u.series_id);
-    if (!ser) return u.name;
-    const comp = companyMap.get(ser.company_id);
-    return comp ? `[${comp.name} / ${ser.name}] ${u.name}` : `[${ser.name}] ${u.name}`;
-  }
-
-  // --- Tab 1: 見出し・会社・形式・所属の登録 ---
+  // =========================================================================
+  // TAB 1: 見出し・会社・形式・所属の登録
+  // =========================================================================
   const [catName, setCatName] = useState("");
   const [catOrder, setCatOrder] = useState(0);
 
@@ -229,7 +219,9 @@ export default function AdminPage() {
   const [depotName, setDepotName] = useState("");
   const [depotOrder, setDepotOrder] = useState(0);
 
-  // --- Tab 2: 編成・車両の連番一括登録 & 現存切替 ---
+  // =========================================================================
+  // TAB 2: 編成・車両の連番一括登録 & 現存管理（200件ページネーション）
+  // =========================================================================
   const [unitCompId, setUnitCompId] = useState("");
   const [unitSerId, setUnitSerId] = useState("");
   const [unitDepotId, setUnitDepotId] = useState("");
@@ -237,18 +229,403 @@ export default function AdminPage() {
   const [startSortOrder, setStartSortOrder] = useState(1);
   const expandedPreview = expandSerialInput(serialInput);
 
-  // --- Tab 3: 編成表エディタ（編成ページのみ対象） ---
+  const [pagedUnits, setPagedUnits] = useState<Unit[]>([]);
+  const [unitPage, setUnitPage] = useState(0);
+  const [totalUnitsCount, setTotalUnitsCount] = useState(0);
+  const [loadingUnits, setLoadingUnits] = useState(false);
+  const [editUnits, setEditUnits] = useState<
+    Record<string, { depot_id: string; name: string; sort_order: number }>
+  >({});
+
+  async function fetchPagedUnits(
+    pageIndex: number,
+    compId: string,
+    serId: string,
+    depId: string
+  ) {
+    setLoadingUnits(true);
+    try {
+      let query = supabase
+        .from("units")
+        .select("*", { count: "exact" })
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true });
+
+      if (serId) {
+        query = query.eq("series_id", serId);
+      } else if (compId) {
+        const companySeriesIds = seriesList
+          .filter((s) => s.company_id === compId)
+          .map((s) => s.id);
+        if (companySeriesIds.length === 0) {
+          setPagedUnits([]);
+          setTotalUnitsCount(0);
+          setEditUnits({});
+          setLoadingUnits(false);
+          return;
+        }
+        query = query.in("series_id", companySeriesIds);
+      }
+
+      if (depId) {
+        query = query.eq("depot_id", depId);
+      }
+
+      const from = pageIndex * UNITS_PAGE_SIZE;
+      const to = from + UNITS_PAGE_SIZE - 1;
+      const { data, count, error } = await query.range(from, to);
+
+      if (error) {
+        showDbError("編成・車両一覧取得", error);
+        return;
+      }
+
+      const rows = data ?? [];
+      setPagedUnits(rows);
+      setTotalUnitsCount(count ?? 0);
+
+      const draft: Record<string, { depot_id: string; name: string; sort_order: number }> = {};
+      rows.forEach((u) => {
+        draft[u.id] = {
+          depot_id: u.depot_id ?? "",
+          name: u.name,
+          sort_order: u.sort_order,
+        };
+      });
+      setEditUnits(draft);
+    } finally {
+      setLoadingUnits(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "units") {
+      fetchPagedUnits(unitPage, unitCompId, unitSerId, unitDepotId);
+    }
+  }, [tab, unitPage, unitCompId, unitSerId, unitDepotId, seriesList]);
+
+  // =========================================================================
+  // TAB 3: 編成表・個別ページ作成（編成ページのみ対象）
+  // =========================================================================
   const [formCompId, setFormCompId] = useState("");
   const [formSerId, setFormSerId] = useState("");
+  const [formSelectableUnits, setFormSelectableUnits] = useState<Unit[]>([]);
+  const [loadingFormUnits, setLoadingFormUnits] = useState(false);
   const [targetUnitId, setTargetUnitId] = useState("");
-  const [carRows, setCarRows] = useState<{ car_number: string; car_type: string }[]>([
-    { car_number: "", car_type: "" },
+  const [initialCarIds, setInitialCarIds] = useState<string[]>([]);
+  const [carRows, setCarRows] = useState<EditableCarRow[]>([
+    { car_number: "", car_type: "", has_page: false },
   ]);
+  const [loadingTargetCars, setLoadingTargetCars] = useState(false);
 
-  // --- Tab 4: 写真アップロード ---
+  const formationSeriesAll = useMemo(
+    () => seriesList.filter((s) => s.unit_type === "formation"),
+    [seriesList]
+  );
+
+  // タブ3: 会社または形式選択時に該当編成一覧を取得
+  useEffect(() => {
+    if (tab !== "formation") return;
+    async function fetchFormationUnits() {
+      const targetSeriesIds = formSerId
+        ? [formSerId]
+        : formCompId
+        ? formationSeriesAll.filter((s) => s.company_id === formCompId).map((s) => s.id)
+        : formationSeriesAll.map((s) => s.id);
+
+      if (targetSeriesIds.length === 0) {
+        setFormSelectableUnits([]);
+        return;
+      }
+      setLoadingFormUnits(true);
+      try {
+        const { data, error } = await supabase
+          .from("units")
+          .select("*")
+          .in("series_id", targetSeriesIds)
+          .order("sort_order", { ascending: true })
+          .limit(1000);
+        if (error) {
+          showDbError("編成候補取得", error);
+          return;
+        }
+        setFormSelectableUnits(data ?? []);
+      } finally {
+        setLoadingFormUnits(false);
+      }
+    }
+    fetchFormationUnits();
+  }, [tab, formCompId, formSerId, formationSeriesAll]);
+
+  // タブ3: 対象編成選択時に既存号車リストを取得
+  async function loadTargetUnitCars(uid: string) {
+    if (!uid) {
+      setInitialCarIds([]);
+      setCarRows([{ car_number: "", car_type: "", has_page: false }]);
+      return;
+    }
+    setLoadingTargetCars(true);
+    try {
+      const { data, error } = await supabase
+        .from("cars")
+        .select("*")
+        .eq("unit_id", uid)
+        .order("position", { ascending: true });
+      if (error) {
+        showDbError("編成表取得", error);
+        return;
+      }
+      const existing = data ?? [];
+      setInitialCarIds(existing.map((c) => c.id));
+      if (existing.length > 0) {
+        setCarRows(
+          existing.map((c) => ({
+            id: c.id,
+            car_number: c.car_number,
+            car_type: c.car_type,
+            has_page: Boolean(c.has_page),
+            merged_into_car_id: c.merged_into_car_id,
+          }))
+        );
+      } else {
+        setCarRows([{ car_number: "", car_type: "", has_page: false }]);
+      }
+    } finally {
+      setLoadingTargetCars(false);
+    }
+  }
+
+  // =========================================================================
+  // TAB 4: 個別車両ページ合体・解除管理
+  // =========================================================================
+  const [mergeCompId, setMergeCompId] = useState("");
+  const [mergeSerId, setMergeSerId] = useState("");
+  const [includeUncreatedCars, setIncludeUncreatedCars] = useState(false);
+  const [mergeCandidateCars, setMergeCandidateCars] = useState<Car[]>([]);
+  const [mergeUnitLookup, setMergeUnitLookup] = useState<Map<string, Unit>>(new Map());
+  const [loadingMergeCandidates, setLoadingMergeCandidates] = useState(false);
+  const [selectedMergeCarIds, setSelectedMergeCarIds] = useState<string[]>([]);
+  const [baseMergeCarId, setBaseMergeCarId] = useState("");
+
+  // 既存の合体グループ一覧
+  const [mergedGroups, setMergedGroups] = useState<
+    {
+      parent: Car;
+      children: Car[];
+      unitLookup: Map<string, Unit>;
+    }[]
+  >([]);
+  const [loadingMergedGroups, setLoadingMergedGroups] = useState(false);
+
+  async function fetchMergeCandidates() {
+    setLoadingMergeCandidates(true);
+    try {
+      // 編成ページ形式に属する編成のみ対象
+      const targetSeriesIds = mergeSerId
+        ? [mergeSerId]
+        : mergeCompId
+        ? formationSeriesAll.filter((s) => s.company_id === mergeCompId).map((s) => s.id)
+        : formationSeriesAll.map((s) => s.id);
+
+      if (targetSeriesIds.length === 0) {
+        setMergeCandidateCars([]);
+        setLoadingMergeCandidates(false);
+        return;
+      }
+
+      const { data: unitsData, error: uErr } = await supabase
+        .from("units")
+        .select("*")
+        .in("series_id", targetSeriesIds)
+        .order("sort_order", { ascending: true })
+        .limit(1000);
+
+      if (uErr) {
+        showDbError("合体候補編成取得", uErr);
+        return;
+      }
+
+      const uList = unitsData ?? [];
+      if (uList.length === 0) {
+        setMergeCandidateCars([]);
+        setLoadingMergeCandidates(false);
+        return;
+      }
+
+      const uMap = new Map<string, Unit>(uList.map((u) => [u.id, u]));
+      setMergeUnitLookup(uMap);
+
+      let carQuery = supabase
+        .from("cars")
+        .select("*")
+        .in(
+          "unit_id",
+          uList.map((u) => u.id)
+        )
+        .order("position", { ascending: true })
+        .limit(1000);
+
+      if (!includeUncreatedCars) {
+        carQuery = carQuery.eq("has_page", true);
+      }
+
+      const { data: carsData, error: cErr } = await carQuery;
+      if (cErr) {
+        showDbError("合体候補車両取得", cErr);
+        return;
+      }
+
+      const sortedCars = (carsData ?? []).sort((a, b) => {
+        const ua = uMap.get(a.unit_id);
+        const ub = uMap.get(b.unit_id);
+        const sa = ua ? seriesMap.get(ua.series_id)?.sort_order ?? 0 : 0;
+        const sb = ub ? seriesMap.get(ub.series_id)?.sort_order ?? 0 : 0;
+        if (sa !== sb) return sa - sb;
+        if ((ua?.sort_order ?? 0) !== (ub?.sort_order ?? 0)) {
+          return (ua?.sort_order ?? 0) - (ub?.sort_order ?? 0);
+        }
+        return a.position - b.position;
+      });
+
+      setMergeCandidateCars(sortedCars);
+    } finally {
+      setLoadingMergeCandidates(false);
+    }
+  }
+
+  async function fetchMergedGroups() {
+    setLoadingMergedGroups(true);
+    try {
+      const { data: childCars, error: childErr } = await supabase
+        .from("cars")
+        .select("*")
+        .not("merged_into_car_id", "is", null);
+
+      if (childErr) {
+        showDbError("合体グループ取得", childErr);
+        return;
+      }
+
+      const children = childCars ?? [];
+      if (children.length === 0) {
+        setMergedGroups([]);
+        return;
+      }
+
+      const parentIds = Array.from(
+        new Set(
+          children
+            .map((c) => c.merged_into_car_id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+
+      const { data: parentCars, error: parentErr } = await supabase
+        .from("cars")
+        .select("*")
+        .in("id", parentIds);
+
+      if (parentErr) {
+        showDbError("合体親車両取得", parentErr);
+        return;
+      }
+
+      const parents = parentCars ?? [];
+      const allRelatedCars = [...parents, ...children];
+      const allUnitIds = Array.from(new Set(allRelatedCars.map((c) => c.unit_id)));
+
+      const { data: unitsData } =
+        allUnitIds.length > 0
+          ? await supabase.from("units").select("*").in("id", allUnitIds)
+          : { data: [] };
+
+      const uMap = new Map<string, Unit>((unitsData ?? []).map((u) => [u.id, u]));
+
+      const groups = parents.map((p) => ({
+        parent: p,
+        children: children.filter((c) => c.merged_into_car_id === p.id),
+        unitLookup: uMap,
+      }));
+
+      setMergedGroups(groups);
+    } finally {
+      setLoadingMergedGroups(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "merge") {
+      fetchMergeCandidates();
+      fetchMergedGroups();
+    }
+  }, [tab, mergeCompId, mergeSerId, includeUncreatedCars, formationSeriesAll]);
+
+  function toggleMergeCarSelection(carId: string) {
+    setSelectedMergeCarIds((prev) => {
+      if (prev.includes(carId)) {
+        const next = prev.filter((id) => id !== carId);
+        if (baseMergeCarId === carId) {
+          setBaseMergeCarId(next[0] ?? "");
+        }
+        return next;
+      } else {
+        const next = [...prev, carId];
+        if (!baseMergeCarId) {
+          setBaseMergeCarId(carId);
+        }
+        return next;
+      }
+    });
+  }
+
+  async function executeMergeCars() {
+    setErrorMsg(null);
+    if (selectedMergeCarIds.length < 2) {
+      alert("合体するには2両以上の車両を選択してください");
+      return;
+    }
+    const parentId =
+      baseMergeCarId && selectedMergeCarIds.includes(baseMergeCarId)
+        ? baseMergeCarId
+        : selectedMergeCarIds[0];
+    const childIds = selectedMergeCarIds.filter((id) => id !== parentId);
+
+    // 1. 親車両を個別ページ有効・合体先なしに設定
+    const { error: parentErr } = await supabase
+      .from("cars")
+      .update({ has_page: true, merged_into_car_id: null })
+      .eq("id", parentId);
+    if (showDbError("合体親設定", parentErr)) return;
+
+    // 2. 子車両を親車両へ合体
+    const { error: childErr } = await supabase
+      .from("cars")
+      .update({ has_page: true, merged_into_car_id: parentId })
+      .in("id", childIds);
+    if (showDbError("合体子設定", childErr)) return;
+
+    // 3. もし子車両が元々別の合体グループの親だった場合、その配下も新しい親へ付け替え
+    const { error: chainErr } = await supabase
+      .from("cars")
+      .update({ merged_into_car_id: parentId })
+      .in("merged_into_car_id", childIds);
+    if (showDbError("合体連鎖更新", chainErr)) return;
+
+    setSelectedMergeCarIds([]);
+    setBaseMergeCarId("");
+    await Promise.all([fetchMergeCandidates(), fetchMergedGroups()]);
+    alert(`${selectedMergeCarIds.length}両を1つの共通個別車両ページに合体しました！`);
+  }
+
+  // =========================================================================
+  // TAB 5: 写真アップロード（会社 → 形式 → 編成 / 車両 → 個別号車）
+  // =========================================================================
   const [photoCompId, setPhotoCompId] = useState("");
   const [photoSerId, setPhotoSerId] = useState("");
+  const [photoSelectableUnits, setPhotoSelectableUnits] = useState<Unit[]>([]);
+  const [loadingPhotoUnits, setLoadingPhotoUnits] = useState(false);
   const [photoUnitId, setPhotoUnitId] = useState("");
+  const [photoUnitCars, setPhotoUnitCars] = useState<Car[]>([]);
   const [photoCarId, setPhotoCarId] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [shotDate, setShotDate] = useState("");
@@ -259,15 +636,64 @@ export default function AdminPage() {
   const [isRep, setIsRep] = useState(false);
   const [uploading, setUploading] = useState(false);
 
-  // --- Tab 5: 自由説明・Wikipediaリンク編集 ---
-  const [metaTable, setMetaTable] = useState<"companies" | "series" | "units" | "cars">("series");
-  const [metaFilterCatId, setMetaFilterCatId] = useState("");
-  const [metaFilterCompId, setMetaFilterCompId] = useState("");
-  const [metaFilterSerId, setMetaFilterSerId] = useState("");
-  const [metaFilterUnitId, setMetaFilterUnitId] = useState("");
-  const [metaTargetId, setMetaTargetId] = useState("");
-  const [metaDesc, setMetaDesc] = useState("");
-  const [metaLinks, setMetaLinks] = useState<ExternalLink[]>([]);
+  useEffect(() => {
+    if (tab !== "photos") return;
+    async function fetchPhotoUnits() {
+      const targetSeriesIds = photoSerId
+        ? [photoSerId]
+        : photoCompId
+        ? seriesList.filter((s) => s.company_id === photoCompId).map((s) => s.id)
+        : [];
+
+      if (targetSeriesIds.length === 0) {
+        setPhotoSelectableUnits([]);
+        return;
+      }
+
+      setLoadingPhotoUnits(true);
+      try {
+        const { data, error } = await supabase
+          .from("units")
+          .select("*")
+          .in("series_id", targetSeriesIds)
+          .order("sort_order", { ascending: true })
+          .limit(1000);
+        if (error) {
+          showDbError("写真対象編成取得", error);
+          return;
+        }
+        setPhotoSelectableUnits(data ?? []);
+      } finally {
+        setLoadingPhotoUnits(false);
+      }
+    }
+    fetchPhotoUnits();
+  }, [tab, photoCompId, photoSerId, seriesList]);
+
+  useEffect(() => {
+    if (!photoUnitId) {
+      setPhotoUnitCars([]);
+      return;
+    }
+    async function fetchPhotoCars() {
+      const { data } = await supabase
+        .from("cars")
+        .select("*")
+        .eq("unit_id", photoUnitId)
+        .order("position", { ascending: true });
+      setPhotoUnitCars(data ?? []);
+    }
+    fetchPhotoCars();
+  }, [photoUnitId]);
+
+  const selectedPhotoUnit = useMemo(
+    () => photoSelectableUnits.find((u) => u.id === photoUnitId),
+    [photoSelectableUnits, photoUnitId]
+  );
+  const selectedPhotoSeries = selectedPhotoUnit
+    ? seriesMap.get(selectedPhotoUnit.series_id)
+    : undefined;
+  const isSelectedPhotoFormation = selectedPhotoSeries?.unit_type === "formation";
 
   async function handleFileSelect(file: File | null) {
     setPhotoFile(file);
@@ -325,6 +751,84 @@ export default function AdminPage() {
     }
   }
 
+  // =========================================================================
+  // TAB 6: 自由説明・Wikipediaリンク編集
+  // =========================================================================
+  const [metaTable, setMetaTable] = useState<"companies" | "series" | "units" | "cars">("series");
+  const [metaFilterCatId, setMetaFilterCatId] = useState("");
+  const [metaFilterCompId, setMetaFilterCompId] = useState("");
+  const [metaFilterSerId, setMetaFilterSerId] = useState("");
+  const [metaFilterUnitId, setMetaFilterUnitId] = useState("");
+  const [metaUnitsList, setMetaUnitsList] = useState<Unit[]>([]);
+  const [metaCarsList, setMetaCarsList] = useState<Car[]>([]);
+  const [metaTargetId, setMetaTargetId] = useState("");
+  const [metaDesc, setMetaDesc] = useState("");
+  const [metaLinks, setMetaLinks] = useState<ExternalLink[]>([]);
+
+  useEffect(() => {
+    if (tab !== "meta") return;
+    if (metaTable !== "units" && metaTable !== "cars") return;
+
+    async function fetchMetaUnits() {
+      const targetSeriesIds = metaFilterSerId
+        ? [metaFilterSerId]
+        : metaFilterCompId
+        ? seriesList
+            .filter(
+              (s) =>
+                s.company_id === metaFilterCompId &&
+                (metaTable === "units" || s.unit_type === "formation")
+            )
+            .map((s) => s.id)
+        : [];
+
+      if (targetSeriesIds.length === 0) {
+        setMetaUnitsList([]);
+        return;
+      }
+
+      const { data } = await supabase
+        .from("units")
+        .select("*")
+        .in("series_id", targetSeriesIds)
+        .order("sort_order", { ascending: true })
+        .limit(1000);
+      setMetaUnitsList(data ?? []);
+    }
+    fetchMetaUnits();
+  }, [tab, metaTable, metaFilterCompId, metaFilterSerId, seriesList]);
+
+  useEffect(() => {
+    if (tab !== "meta" || metaTable !== "cars" || !metaFilterUnitId) {
+      setMetaCarsList([]);
+      return;
+    }
+    async function fetchMetaCars() {
+      const { data } = await supabase
+        .from("cars")
+        .select("*")
+        .eq("unit_id", metaFilterUnitId)
+        .order("position", { ascending: true });
+      setMetaCarsList(data ?? []);
+    }
+    fetchMetaCars();
+  }, [tab, metaTable, metaFilterUnitId]);
+
+  function handleMetaTargetChange(id: string) {
+    setMetaTargetId(id);
+    const list =
+      metaTable === "companies"
+        ? companies
+        : metaTable === "series"
+        ? seriesList
+        : metaTable === "units"
+        ? metaUnitsList
+        : metaCarsList;
+    const found = list.find((item) => item.id === id);
+    setMetaDesc(found?.description ?? "");
+    setMetaLinks(found?.links ?? []);
+  }
+
   // Tab 1 絞り込み
   const filteredCompanies = compCatId
     ? companies.filter((c) => c.category_id === compCatId)
@@ -348,56 +852,23 @@ export default function AdminPage() {
   const unitSelectableSeries = unitCompId
     ? seriesList.filter((s) => s.company_id === unitCompId)
     : seriesList;
-  const filteredUnits = units.filter((u) => {
-    if (unitSerId && u.series_id !== unitSerId) return false;
-    if (!unitSerId && unitCompId) {
-      const ser = seriesMap.get(u.series_id);
-      if (ser?.company_id !== unitCompId) return false;
-    }
-    if (unitDepotId && u.depot_id !== unitDepotId) return false;
-    return true;
-  });
 
-  // Tab 3 絞り込み（「編成ページ」unit_type === "formation" のみ抽出）
-  const formationSeriesAll = useMemo(
-    () => seriesList.filter((s) => s.unit_type === "formation"),
-    [seriesList]
-  );
+  // Tab 3 絞り込み
   const formationSelectableSeries = formCompId
     ? formationSeriesAll.filter((s) => s.company_id === formCompId)
     : formationSeriesAll;
-  const formationSelectableUnits = useMemo(() => {
-    const formationSeriesIds = new Set(formationSeriesAll.map((s) => s.id));
-    return units.filter((u) => {
-      if (!formationSeriesIds.has(u.series_id)) return false;
-      if (formSerId && u.series_id !== formSerId) return false;
-      if (!formSerId && formCompId) {
-        const ser = seriesMap.get(u.series_id);
-        if (ser?.company_id !== formCompId) return false;
-      }
-      return true;
-    });
-  }, [units, formationSeriesAll, formSerId, formCompId, seriesMap]);
 
   // Tab 4 絞り込み
+  const mergeSelectableSeries = mergeCompId
+    ? formationSeriesAll.filter((s) => s.company_id === mergeCompId)
+    : formationSeriesAll;
+
+  // Tab 5 絞り込み
   const photoSelectableSeries = photoCompId
     ? seriesList.filter((s) => s.company_id === photoCompId)
     : seriesList;
-  const photoSelectableUnits = units.filter((u) => {
-    if (photoSerId && u.series_id !== photoSerId) return false;
-    if (!photoSerId && photoCompId) {
-      const ser = seriesMap.get(u.series_id);
-      if (ser?.company_id !== photoCompId) return false;
-    }
-    return true;
-  });
-  const selectedPhotoUnit = photoUnitId ? unitMap.get(photoUnitId) : undefined;
-  const selectedPhotoSeries = selectedPhotoUnit
-    ? seriesMap.get(selectedPhotoUnit.series_id)
-    : undefined;
-  const isSelectedPhotoFormation = selectedPhotoSeries?.unit_type === "formation";
 
-  // Tab 5 絞り込み
+  // Tab 6 絞り込み
   const metaFilteredCompanies = metaFilterCatId
     ? companies.filter((c) => c.category_id === metaFilterCatId)
     : companies;
@@ -406,34 +877,7 @@ export default function AdminPage() {
     if (metaFilterCompId && s.company_id !== metaFilterCompId) return false;
     return true;
   });
-  const metaFilteredUnits = units.filter((u) => {
-    const ser = seriesMap.get(u.series_id);
-    if (metaTable === "cars" && ser?.unit_type !== "formation") return false;
-    if (metaFilterSerId && u.series_id !== metaFilterSerId) return false;
-    if (!metaFilterSerId && metaFilterCompId && ser?.company_id !== metaFilterCompId) {
-      return false;
-    }
-    return true;
-  });
-  const metaFilteredCars = cars.filter((c) => {
-    const u = unitMap.get(c.unit_id);
-    if (!u) return false;
-    const ser = seriesMap.get(u.series_id);
-    if (ser?.unit_type !== "formation") return false;
-    if (metaFilterUnitId && c.unit_id !== metaFilterUnitId) return false;
-    if (!metaFilterUnitId && metaFilterSerId && u.series_id !== metaFilterSerId) return false;
-    if (
-      !metaFilterUnitId &&
-      !metaFilterSerId &&
-      metaFilterCompId &&
-      ser?.company_id !== metaFilterCompId
-    ) {
-      return false;
-    }
-    return true;
-  });
 
-  // 登録済みの会社内見出し候補（重複除去）
   const seriesHeadingSuggestions = Array.from(
     new Set(
       filteredSeries
@@ -442,20 +886,9 @@ export default function AdminPage() {
     )
   );
 
-  function handleMetaTargetChange(id: string) {
-    setMetaTargetId(id);
-    const list =
-      metaTable === "companies"
-        ? companies
-        : metaTable === "series"
-        ? seriesList
-        : metaTable === "units"
-        ? units
-        : cars;
-    const found = list.find((item) => item.id === id);
-    setMetaDesc(found?.description ?? "");
-    setMetaLinks(found?.links ?? []);
-  }
+  const totalUnitPages = Math.max(1, Math.ceil(totalUnitsCount / UNITS_PAGE_SIZE));
+  const unitRangeFrom = totalUnitsCount === 0 ? 0 : unitPage * UNITS_PAGE_SIZE + 1;
+  const unitRangeTo = Math.min((unitPage + 1) * UNITS_PAGE_SIZE, totalUnitsCount);
 
   return (
     <div className="space-y-6">
@@ -495,15 +928,18 @@ export default function AdminPage() {
         {[
           { id: "hierarchy", label: "1. 区分・会社・形式・所属" },
           { id: "units", label: "2. 編成・車両一括登録 & 現存管理" },
-          { id: "formation", label: "3. 編成表作成" },
-          { id: "photos", label: "4. 写真アップロード" },
-          { id: "meta", label: "5. 説明文・Wikipediaリンク編集" },
+          { id: "formation", label: "3. 編成表・個別ページ作成" },
+          { id: "merge", label: "4. 個別車両ページ合体" },
+          { id: "photos", label: "5. 写真アップロード" },
+          { id: "meta", label: "6. 説明文・Wikipediaリンク編集" },
         ].map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id as typeof tab)}
             className={`rounded-md px-3 py-2 text-sm font-medium ${
-              tab === t.id ? "bg-blue-600 text-white" : "bg-white text-slate-700 ring-1 ring-slate-200"
+              tab === t.id
+                ? "bg-blue-600 text-white"
+                : "bg-white text-slate-700 ring-1 ring-slate-200"
             }`}
           >
             {t.label}
@@ -511,7 +947,9 @@ export default function AdminPage() {
         ))}
       </div>
 
-      {/* TAB 1: 階層登録 & 編集・削除 */}
+      {/* ================================================================= */}
+      {/* TAB 1: 階層登録 & 編集・削除                                       */}
+      {/* ================================================================= */}
       {tab === "hierarchy" && (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
           {/* 1-1. 見出し区分 */}
@@ -543,7 +981,7 @@ export default function AdminPage() {
                     .insert({ name: catName.trim(), sort_order: safeInt(catOrder) });
                   if (showDbError("見出し追加", error)) return;
                   setCatName("");
-                  await loadAll();
+                  await loadMasterData();
                   alert("見出しを追加しました！");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -596,7 +1034,7 @@ export default function AdminPage() {
                               })
                               .eq("id", c.id);
                             if (showDbError("見出し更新", error)) return;
-                            await loadAll();
+                            await loadMasterData();
                             alert("見出しを更新しました");
                           }}
                           className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
@@ -618,7 +1056,7 @@ export default function AdminPage() {
                               .eq("id", c.id);
                             if (showDbError("見出し削除", error)) return;
                             if (compCatId === c.id) setCompCatId("");
-                            await loadAll();
+                            await loadMasterData();
                             alert("見出しを削除しました");
                           }}
                           className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
@@ -644,7 +1082,9 @@ export default function AdminPage() {
               >
                 <option value="">見出し区分を選択（現在 {categories.length}件）</option>
                 {categories.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
               <input
@@ -682,7 +1122,7 @@ export default function AdminPage() {
                   if (showDbError("会社追加", error)) return;
                   setCompName("");
                   setCompSlug("");
-                  await loadAll();
+                  await loadMasterData();
                   alert("鉄道会社を追加しました！");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -744,7 +1184,7 @@ export default function AdminPage() {
                                 })
                                 .eq("id", c.id);
                               if (showDbError("会社更新", error)) return;
-                              await loadAll();
+                              await loadMasterData();
                               alert("会社を更新しました");
                             }}
                             className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
@@ -766,7 +1206,7 @@ export default function AdminPage() {
                                 .eq("id", c.id);
                               if (showDbError("会社削除", error)) return;
                               if (serCompId === c.id) setSerCompId("");
-                              await loadAll();
+                              await loadMasterData();
                               alert("会社を削除しました");
                             }}
                             className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
@@ -786,7 +1226,9 @@ export default function AdminPage() {
                             className="w-1/2 rounded border bg-white px-2 py-1 text-xs text-slate-600"
                           >
                             {categories.map((cat) => (
-                              <option key={cat.id} value={cat.id}>{cat.name}</option>
+                              <option key={cat.id} value={cat.id}>
+                                {cat.name}
+                              </option>
                             ))}
                           </select>
                           <input
@@ -826,7 +1268,9 @@ export default function AdminPage() {
               >
                 <option value="">鉄道会社を選択</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
               <input
@@ -881,7 +1325,7 @@ export default function AdminPage() {
                   if (showDbError("形式追加", error)) return;
                   setSerName("");
                   setSerSlug("");
-                  await loadAll();
+                  await loadMasterData();
                   alert("形式を追加しました！");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -946,7 +1390,7 @@ export default function AdminPage() {
                                 })
                                 .eq("id", s.id);
                               if (showDbError("形式更新", error)) return;
-                              await loadAll();
+                              await loadMasterData();
                               alert("形式を更新しました");
                             }}
                             className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
@@ -969,7 +1413,7 @@ export default function AdminPage() {
                               if (showDbError("形式削除", error)) return;
                               if (depotSerId === s.id) setDepotSerId("");
                               if (unitSerId === s.id) setUnitSerId("");
-                              await loadAll();
+                              await loadMasterData();
                               alert("形式を削除しました");
                             }}
                             className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
@@ -1026,7 +1470,7 @@ export default function AdminPage() {
             )}
           </div>
 
-          {/* 1-4. 所属区所（会社 → 形式で絞り込み対応） */}
+          {/* 1-4. 所属区所 */}
           <div className="rounded-lg border bg-white p-4 space-y-4">
             <div className="space-y-3">
               <h2 className="font-bold">所属区所（タブ）の追加</h2>
@@ -1040,7 +1484,9 @@ export default function AdminPage() {
               >
                 <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
               <select
@@ -1082,7 +1528,7 @@ export default function AdminPage() {
                   });
                   if (showDbError("所属追加", error)) return;
                   setDepotName("");
-                  await loadAll();
+                  await loadMasterData();
                   alert("所属を追加しました！");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -1146,7 +1592,7 @@ export default function AdminPage() {
                                 })
                                 .eq("id", d.id);
                               if (showDbError("所属更新", error)) return;
-                              await loadAll();
+                              await loadMasterData();
                               alert("所属を更新しました");
                             }}
                             className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-xs text-white"
@@ -1167,7 +1613,7 @@ export default function AdminPage() {
                                 .delete()
                                 .eq("id", d.id);
                               if (showDbError("所属削除", error)) return;
-                              await loadAll();
+                              await loadMasterData();
                               alert("所属を削除しました");
                             }}
                             className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-xs text-red-600"
@@ -1185,7 +1631,9 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 2: 連番一括登録 & 現存/非現存・編集・削除（会社 → 形式 → 所属で絞り込み） */}
+      {/* ================================================================= */}
+      {/* TAB 2: 連番一括登録 & 現存/非現存・編集・削除（200件ページ切替）    */}
+      {/* ================================================================= */}
       {tab === "units" && (
         <div className="space-y-6">
           <div className="rounded-lg border bg-white p-4 space-y-4">
@@ -1197,12 +1645,15 @@ export default function AdminPage() {
                   setUnitCompId(e.target.value);
                   setUnitSerId("");
                   setUnitDepotId("");
+                  setUnitPage(0);
                 }}
                 className="rounded border bg-slate-50 px-3 py-2 text-sm"
               >
                 <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
@@ -1211,6 +1662,7 @@ export default function AdminPage() {
                 onChange={(e) => {
                   setUnitSerId(e.target.value);
                   setUnitDepotId("");
+                  setUnitPage(0);
                 }}
                 className="rounded border px-3 py-2 text-sm"
               >
@@ -1224,14 +1676,19 @@ export default function AdminPage() {
 
               <select
                 value={unitDepotId}
-                onChange={(e) => setUnitDepotId(e.target.value)}
+                onChange={(e) => {
+                  setUnitDepotId(e.target.value);
+                  setUnitPage(0);
+                }}
                 className="rounded border px-3 py-2 text-sm"
               >
-                <option value="">3. 所属を選択（任意）</option>
+                <option value="">3. 所属を選択（任意・下の編集一覧も絞り込み）</option>
                 {depots
                   .filter((d) => d.series_id === unitSerId)
                   .map((d) => (
-                    <option key={d.id} value={d.id}>{d.name}</option>
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
                   ))}
               </select>
 
@@ -1279,7 +1736,7 @@ export default function AdminPage() {
                 const { error } = await supabase.from("units").insert(rows);
                 if (showDbError("一括登録", error)) return;
                 setSerialInput("");
-                await loadAll();
+                await fetchPagedUnits(unitPage, unitCompId, unitSerId, unitDepotId);
                 alert(`${rows.length}件を一括登録しました`);
               }}
               className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
@@ -1288,159 +1745,227 @@ export default function AdminPage() {
             </button>
           </div>
 
-          <div className="rounded-lg border bg-white p-4 space-y-3">
-            <h2 className="font-bold">
-              登録済み編成・車両の現存切替・編集・削除（{filteredUnits.length}件）
-            </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredUnits.map((u) => {
-                const draft = editUnits[u.id] ?? {
-                  depot_id: u.depot_id ?? "",
-                  name: u.name,
-                  sort_order: u.sort_order,
-                };
-                const unitDepots = depots.filter((d) => d.series_id === u.series_id);
-                const parentSer = seriesMap.get(u.series_id);
-                return (
-                  <div
-                    key={u.id}
-                    className={`space-y-2 rounded-lg border p-3 ${
-                      u.is_active
-                        ? "border-emerald-300 bg-emerald-50/40"
-                        : "border-slate-300 bg-slate-100"
-                    }`}
-                  >
-                    {!unitSerId && parentSer && (
-                      <div className="text-[11px] font-medium text-slate-500">
-                        {getSeriesFullLabel(parentSer)}
-                      </div>
-                    )}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-bold">
+                  登録済み編成・車両の現存切替・編集・削除
+                </h2>
+                <p className="text-xs text-slate-500">
+                  全 {totalUnitsCount}件中 {unitRangeFrom}〜{unitRangeTo}件目を表示（200件ずつ読み込み・ページ {unitPage + 1} / {totalUnitPages}）
+                </p>
+              </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-700">
-                        {u.is_active ? "● 現存" : "○ 非現存"}
-                      </span>
-                      <button
-                        onClick={async () => {
-                          setErrorMsg(null);
-                          const { error } = await supabase
-                            .from("units")
-                            .update({ is_active: !u.is_active })
-                            .eq("id", u.id);
-                          if (showDbError("現存切替", error)) return;
-                          await loadAll();
-                        }}
-                        className={`rounded px-2.5 py-1 text-xs font-medium ${
-                          u.is_active
-                            ? "bg-emerald-600 text-white"
-                            : "bg-slate-600 text-white"
-                        }`}
-                      >
-                        {u.is_active ? "非現存にする" : "現存に戻す"}
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        title="表示順"
-                        value={draft.sort_order}
-                        onChange={(e) =>
-                          setEditUnits({
-                            ...editUnits,
-                            [u.id]: { ...draft, sort_order: Number(e.target.value) },
-                          })
-                        }
-                        className="w-16 rounded border bg-white px-2 py-1 text-xs"
-                      />
-                      <input
-                        value={draft.name}
-                        onChange={(e) =>
-                          setEditUnits({
-                            ...editUnits,
-                            [u.id]: { ...draft, name: e.target.value },
-                          })
-                        }
-                        className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs font-bold"
-                      />
-                    </div>
-
-                    {unitDepots.length > 0 && (
-                      <select
-                        value={draft.depot_id}
-                        onChange={(e) =>
-                          setEditUnits({
-                            ...editUnits,
-                            [u.id]: { ...draft, depot_id: e.target.value },
-                          })
-                        }
-                        className="w-full rounded border bg-white px-2 py-1 text-xs text-slate-600"
-                      >
-                        <option value="">所属なし</option>
-                        {unitDepots.map((d) => (
-                          <option key={d.id} value={d.id}>{d.name}</option>
-                        ))}
-                      </select>
-                    )}
-
-                    <div className="flex justify-end gap-1.5 pt-1">
-                      <button
-                        onClick={async () => {
-                          setErrorMsg(null);
-                          if (!draft.name.trim()) return;
-                          const { error } = await supabase
-                            .from("units")
-                            .update({
-                              name: draft.name.trim(),
-                              depot_id: draft.depot_id || null,
-                              sort_order: safeInt(draft.sort_order),
-                            })
-                            .eq("id", u.id);
-                          if (showDbError("編成更新", error)) return;
-                          await loadAll();
-                          alert("編成情報を更新しました");
-                        }}
-                        className="rounded bg-blue-600 px-3 py-1 text-xs text-white"
-                      >
-                        保存
-                      </button>
-                      <button
-                        onClick={async () => {
-                          if (
-                            !window.confirm(
-                              `「${u.name}」を削除しますか？\n※この編成に紐づく編成表や写真データも削除されます。`
-                            )
-                          )
-                            return;
-                          setErrorMsg(null);
-                          const { error } = await supabase
-                            .from("units")
-                            .delete()
-                            .eq("id", u.id);
-                          if (showDbError("編成削除", error)) return;
-                          await loadAll();
-                          alert("削除しました");
-                        }}
-                        className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-600"
-                      >
-                        削除
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+              {/* 上部ページ切り替えバー */}
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={unitPage === 0 || loadingUnits}
+                  onClick={() => setUnitPage((p) => Math.max(0, p - 1))}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                >
+                  ◀ 前の200件
+                </button>
+                <span className="text-xs font-semibold text-slate-700">
+                  {unitPage + 1} / {totalUnitPages}
+                </span>
+                <button
+                  disabled={unitPage + 1 >= totalUnitPages || loadingUnits}
+                  onClick={() => setUnitPage((p) => p + 1)}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                >
+                  次の200件 ▶
+                </button>
+              </div>
             </div>
+
+            {loadingUnits ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+                データを読み込み中...
+              </div>
+            ) : pagedUnits.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+                該当する編成・車両データがありません。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {pagedUnits.map((u) => {
+                  const draft = editUnits[u.id] ?? {
+                    depot_id: u.depot_id ?? "",
+                    name: u.name,
+                    sort_order: u.sort_order,
+                  };
+                  const unitDepots = depots.filter((d) => d.series_id === u.series_id);
+                  const parentSer = seriesMap.get(u.series_id);
+                  return (
+                    <div
+                      key={u.id}
+                      className={`space-y-2 rounded-lg border p-3 ${
+                        u.is_active
+                          ? "border-emerald-300 bg-emerald-50/40"
+                          : "border-slate-300 bg-slate-100"
+                      }`}
+                    >
+                      {!unitSerId && parentSer && (
+                        <div className="text-[11px] font-medium text-slate-500">
+                          {getSeriesFullLabel(parentSer)}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-700">
+                          {u.is_active ? "● 現存" : "○ 非現存"}
+                        </span>
+                        <button
+                          onClick={async () => {
+                            setErrorMsg(null);
+                            const { error } = await supabase
+                              .from("units")
+                              .update({ is_active: !u.is_active })
+                              .eq("id", u.id);
+                            if (showDbError("現存切替", error)) return;
+                            await fetchPagedUnits(unitPage, unitCompId, unitSerId, unitDepotId);
+                          }}
+                          className={`rounded px-2.5 py-1 text-xs font-medium ${
+                            u.is_active
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-600 text-white"
+                          }`}
+                        >
+                          {u.is_active ? "非現存にする" : "現存に戻す"}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          title="表示順"
+                          value={draft.sort_order}
+                          onChange={(e) =>
+                            setEditUnits({
+                              ...editUnits,
+                              [u.id]: { ...draft, sort_order: Number(e.target.value) },
+                            })
+                          }
+                          className="w-16 rounded border bg-white px-2 py-1 text-xs"
+                        />
+                        <input
+                          value={draft.name}
+                          onChange={(e) =>
+                            setEditUnits({
+                              ...editUnits,
+                              [u.id]: { ...draft, name: e.target.value },
+                            })
+                          }
+                          className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs font-bold"
+                        />
+                      </div>
+
+                      {unitDepots.length > 0 && (
+                        <select
+                          value={draft.depot_id}
+                          onChange={(e) =>
+                            setEditUnits({
+                              ...editUnits,
+                              [u.id]: { ...draft, depot_id: e.target.value },
+                            })
+                          }
+                          className="w-full rounded border bg-white px-2 py-1 text-xs text-slate-600"
+                        >
+                          <option value="">所属なし</option>
+                          {unitDepots.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <div className="flex justify-end gap-1.5 pt-1">
+                        <button
+                          onClick={async () => {
+                            setErrorMsg(null);
+                            if (!draft.name.trim()) return;
+                            const { error } = await supabase
+                              .from("units")
+                              .update({
+                                name: draft.name.trim(),
+                                depot_id: draft.depot_id || null,
+                                sort_order: safeInt(draft.sort_order),
+                              })
+                              .eq("id", u.id);
+                            if (showDbError("編成更新", error)) return;
+                            await fetchPagedUnits(unitPage, unitCompId, unitSerId, unitDepotId);
+                            alert("編成情報を更新しました");
+                          }}
+                          className="rounded bg-blue-600 px-3 py-1 text-xs text-white"
+                        >
+                          保存
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (
+                              !window.confirm(
+                                `「${u.name}」を削除しますか？\n※この編成に紐づく編成表や写真データも削除されます。`
+                              )
+                            )
+                              return;
+                            setErrorMsg(null);
+                            const { error } = await supabase
+                              .from("units")
+                              .delete()
+                              .eq("id", u.id);
+                            if (showDbError("編成削除", error)) return;
+                            await fetchPagedUnits(unitPage, unitCompId, unitSerId, unitDepotId);
+                            alert("削除しました");
+                          }}
+                          className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-600"
+                        >
+                          削除
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 下部ページ切り替えバー */}
+            {totalUnitPages > 1 && (
+              <div className="flex items-center justify-center gap-3 border-t pt-3">
+                <button
+                  disabled={unitPage === 0 || loadingUnits}
+                  onClick={() => setUnitPage((p) => Math.max(0, p - 1))}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                >
+                  ◀ 前の200件
+                </button>
+                <span className="text-xs font-semibold text-slate-700">
+                  ページ {unitPage + 1} / {totalUnitPages}（全 {totalUnitsCount}件）
+                </span>
+                <button
+                  disabled={unitPage + 1 >= totalUnitPages || loadingUnits}
+                  onClick={() => setUnitPage((p) => p + 1)}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                >
+                  次の200件 ▶
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* TAB 3: 編成表エディタ（会社 → 形式 → 編成 / 編成ページのみ表示） */}
+      {/* ================================================================= */}
+      {/* TAB 3: 編成表エディタ（編成ページのみ表示＆個別ページ作成チェック） */}
+      {/* ================================================================= */}
       {tab === "formation" && (
         <div className="rounded-lg border bg-white p-4 space-y-4">
           <div>
-            <h2 className="font-bold">編成表の作成（号車ごとの個別車両登録）</h2>
+            <h2 className="font-bold">編成表の作成・個別車両ページの有効化</h2>
             <p className="mt-1 text-xs text-slate-500">
-              ※「編成ページ」として登録した形式のみ候補に表示されます（「車両ページ」は表示されません）。
+              ※「編成ページ」として登録した形式のみ候補に表示されます（「車両ページ」は除外されます）。
+              <br />
+              ※初期状態では個別車両ページへのリンクは作成されません。個別ページが必要な車両のみ「個別車両ページを作成」にチェックを入れて保存してください。
             </p>
           </div>
 
@@ -1456,7 +1981,9 @@ export default function AdminPage() {
             >
               <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
               {companies.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
               ))}
             </select>
 
@@ -1468,7 +1995,7 @@ export default function AdminPage() {
               }}
               className="rounded border bg-slate-50 px-3 py-2 text-sm"
             >
-              <option value="">2. 形式で絞り込み（すべて表示）</option>
+              <option value="">2. 形式で絞り込み（編成ページのみ）</option>
               {formationSelectableSeries.map((s) => (
                 <option key={s.id} value={s.id}>
                   {formCompId ? s.name : getSeriesFullLabel(s)}
@@ -1478,22 +2005,19 @@ export default function AdminPage() {
 
             <select
               value={targetUnitId}
-              onChange={(e) => {
+              onChange={async (e) => {
                 const uid = e.target.value;
                 setTargetUnitId(uid);
-                const existing = cars.filter((c) => c.unit_id === uid);
-                setCarRows(
-                  existing.length > 0
-                    ? existing.map((c) => ({ car_number: c.car_number, car_type: c.car_type }))
-                    : [{ car_number: "", car_type: "" }]
-                );
+                await loadTargetUnitCars(uid);
               }}
               className="rounded border px-3 py-2 text-sm font-medium"
             >
               <option value="">
-                3. 編成を選択（{formationSelectableUnits.length}件）
+                {loadingFormUnits
+                  ? "編成候補を読み込み中..."
+                  : `3. 編成を選択（${formSelectableUnits.length}件）`}
               </option>
-              {formationSelectableUnits.map((u) => (
+              {formSelectableUnits.map((u) => (
                 <option key={u.id} value={u.id}>
                   {formSerId ? u.name : getUnitFullLabel(u)}
                 </option>
@@ -1502,81 +2026,426 @@ export default function AdminPage() {
           </div>
 
           {targetUnitId && (
-            <div className="space-y-2 border-t pt-4">
-              {carRows.map((row, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <span className="w-16 text-xs font-bold">{idx + 1}号車</span>
-                  <input
-                    placeholder="車種記号 (例: Mc, T, M)"
-                    value={row.car_type}
-                    onChange={(e) => {
-                      const next = [...carRows];
-                      next[idx] = { ...next[idx], car_type: e.target.value };
-                      setCarRows(next);
-                    }}
-                    className="w-36 rounded border px-2 py-1.5 text-sm"
-                  />
-                  <input
-                    placeholder="車両番号 (例: クモハ223-1001)"
-                    value={row.car_number}
-                    onChange={(e) => {
-                      const next = [...carRows];
-                      next[idx] = { ...next[idx], car_number: e.target.value };
-                      setCarRows(next);
-                    }}
-                    className="flex-1 rounded border px-2 py-1.5 text-sm"
-                  />
-                  <button
-                    onClick={() => setCarRows(carRows.filter((_, i) => i !== idx))}
-                    className="text-xs text-red-600"
-                  >
-                    削除
-                  </button>
-                </div>
-              ))}
+            <div className="space-y-3 border-t pt-4">
+              {loadingTargetCars ? (
+                <p className="text-xs text-slate-500">編成表を読み込み中...</p>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {carRows.map((row, idx) => (
+                      <div
+                        key={row.id ?? `new-${idx}`}
+                        className="flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50/70 p-2"
+                      >
+                        <span className="w-14 text-xs font-bold text-slate-700">
+                          {idx + 1}号車
+                        </span>
+                        <input
+                          placeholder="車種記号 (例: Mc, T, M)"
+                          value={row.car_type}
+                          onChange={(e) => {
+                            const next = [...carRows];
+                            next[idx] = { ...next[idx], car_type: e.target.value };
+                            setCarRows(next);
+                          }}
+                          className="w-32 rounded border bg-white px-2 py-1.5 text-sm"
+                        />
+                        <input
+                          placeholder="車両番号 (例: クモハ223-1001)"
+                          value={row.car_number}
+                          onChange={(e) => {
+                            const next = [...carRows];
+                            next[idx] = { ...next[idx], car_number: e.target.value };
+                            setCarRows(next);
+                          }}
+                          className="min-w-[160px] flex-1 rounded border bg-white px-2 py-1.5 text-sm"
+                        />
 
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={() => setCarRows([...carRows, { car_number: "", car_type: "" }])}
-                  className="rounded border border-slate-300 px-3 py-1.5 text-xs"
-                >
-                  ＋ 号車を追加
-                </button>
-                <button
-                  onClick={async () => {
-                    setErrorMsg(null);
-                    const { error: delErr } = await supabase
-                      .from("cars")
-                      .delete()
-                      .eq("unit_id", targetUnitId);
-                    if (showDbError("編成表削除", delErr)) return;
+                        <label className="flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={row.has_page}
+                            onChange={(e) => {
+                              const next = [...carRows];
+                              next[idx] = { ...next[idx], has_page: e.target.checked };
+                              setCarRows(next);
+                            }}
+                          />
+                          <span>個別車両ページを作成</span>
+                        </label>
 
-                    const validRows = carRows
-                      .filter((r) => r.car_number.trim())
-                      .map((r, i) => ({
-                        unit_id: targetUnitId,
-                        car_number: r.car_number.trim(),
-                        car_type: r.car_type.trim(),
-                        position: i + 1,
-                      }));
-                    if (validRows.length > 0) {
-                      const { error: insErr } = await supabase.from("cars").insert(validRows);
-                      if (showDbError("編成表保存", insErr)) return;
-                    }
-                    await loadAll();
-                    alert("編成表を保存しました");
-                  }}
-                  className="rounded bg-blue-600 px-4 py-1.5 text-xs text-white"
-                >
-                  編成表を保存
-                </button>
-              </div>
+                        {row.id && (row.has_page || row.merged_into_car_id) && (
+                          <a
+                            href={`/car/${row.merged_into_car_id || row.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-semibold text-blue-600 hover:underline"
+                          >
+                            確認 ↗
+                          </a>
+                        )}
+
+                        <button
+                          onClick={() => setCarRows(carRows.filter((_, i) => i !== idx))}
+                          className="px-2 py-1 text-xs text-red-600 hover:underline"
+                        >
+                          削除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <button
+                      onClick={() =>
+                        setCarRows([
+                          ...carRows,
+                          { car_number: "", car_type: "", has_page: false },
+                        ])
+                      }
+                      className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    >
+                      ＋ 号車を追加
+                    </button>
+                    <button
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        const validRows = carRows
+                          .map((r, i) => ({
+                            ...r,
+                            car_number: r.car_number.trim(),
+                            car_type: r.car_type.trim(),
+                            position: i + 1,
+                          }))
+                          .filter((r) => r.car_number.length > 0);
+
+                        const keptIds = new Set(
+                          validRows
+                            .map((r) => r.id)
+                            .filter((id): id is string => Boolean(id))
+                        );
+                        const deletedIds = initialCarIds.filter((id) => !keptIds.has(id));
+
+                        // 1. 画面から削除された既存行のみ削除
+                        if (deletedIds.length > 0) {
+                          const { error: delErr } = await supabase
+                            .from("cars")
+                            .delete()
+                            .in("id", deletedIds);
+                          if (showDbError("編成表不要行削除", delErr)) return;
+                        }
+
+                        // 2. 既存行はIDを保ったまま更新（写真紐づけや合体設定を維持）
+                        for (const row of validRows) {
+                          if (row.id) {
+                            const { error: updErr } = await supabase
+                              .from("cars")
+                              .update({
+                                position: row.position,
+                                car_type: row.car_type,
+                                car_number: row.car_number,
+                                has_page: row.has_page,
+                              })
+                              .eq("id", row.id);
+                            if (showDbError("編成表行更新", updErr)) return;
+                          }
+                        }
+
+                        // 3. 新規行のみ一括追加
+                        const newRows = validRows
+                          .filter((r) => !r.id)
+                          .map((r) => ({
+                            unit_id: targetUnitId,
+                            position: r.position,
+                            car_type: r.car_type,
+                            car_number: r.car_number,
+                            has_page: r.has_page,
+                          }));
+                        if (newRows.length > 0) {
+                          const { error: insErr } = await supabase.from("cars").insert(newRows);
+                          if (showDbError("編成表新規行追加", insErr)) return;
+                        }
+
+                        await loadTargetUnitCars(targetUnitId);
+                        alert("編成表と個別ページ設定を保存しました！");
+                      }}
+                      className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white"
+                    >
+                      編成表を保存
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 4: 写真アップロード（会社 → 形式 → 編成 / 車両 → 個別車両） */}
+      {/* ================================================================= */}
+      {/* TAB 4: 個別車両ページ合体                                          */}
+      {/* ================================================================= */}
+      {tab === "merge" && (
+        <div className="space-y-6">
+          {/* 1. 新規合体・追加合体 */}
+          <div className="rounded-lg border bg-white p-4 space-y-4">
+            <div>
+              <h2 className="font-bold">個別車両ページの合体（複数車両の共通ページ化）</h2>
+              <p className="mt-1 text-xs text-slate-500">
+                編成組み換え・改番などで別々の編成に登録された同一車両（例：223系 J14編成 クモハ223-2101 と P02編成 クモハ223-6101）を2両以上チェックして合体すると、両方の編成表から同じ共通ページへ飛ぶようになり、それぞれの写真に編成名・車番ラベル付きでまとめて表示されます。
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <select
+                value={mergeCompId}
+                onChange={(e) => {
+                  setMergeCompId(e.target.value);
+                  setMergeSerId("");
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={mergeSerId}
+                onChange={(e) => setMergeSerId(e.target.value)}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">2. 形式で絞り込み（編成ページのみ）</option>
+                {mergeSelectableSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {mergeCompId ? s.name : getSeriesFullLabel(s)}
+                  </option>
+                ))}
+              </select>
+
+              <label className="flex items-center gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeUncreatedCars}
+                  onChange={(e) => setIncludeUncreatedCars(e.target.checked)}
+                />
+                <span>個別ページ未作成の車両も候補に含める</span>
+              </label>
+            </div>
+
+            {loadingMergeCandidates ? (
+              <p className="text-xs text-slate-500">車両候補を読み込み中...</p>
+            ) : mergeCandidateCars.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                対象の車両が見つかりません。先に「3. 編成表・個別ページ作成」で個別車両ページを作成するか、「個別ページ未作成の車両も候補に含める」にチェックを入れてください。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 max-h-96 overflow-y-auto pr-1">
+                {mergeCandidateCars.map((c) => {
+                  const u = mergeUnitLookup.get(c.unit_id);
+                  const ser = u ? seriesMap.get(u.series_id) : undefined;
+                  const checked = selectedMergeCarIds.includes(c.id);
+                  return (
+                    <label
+                      key={c.id}
+                      className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer transition ${
+                        checked
+                          ? "border-blue-500 bg-blue-50"
+                          : "border-slate-200 bg-white hover:bg-slate-50"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleMergeCarSelection(c.id)}
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-[11px] text-slate-500">
+                          {[ser?.name, u?.name].filter(Boolean).join(" / ")}（{c.position}号車）
+                        </div>
+                        <div className="font-bold text-slate-900">{c.car_number}</div>
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {c.has_page ? (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                              個別ページあり
+                            </span>
+                          ) : (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                              未作成（合体時に自動作成）
+                            </span>
+                          )}
+                          {c.merged_into_car_id && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                              現在合体中
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 合体実行パネル */}
+            {selectedMergeCarIds.length > 0 && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-blue-900">
+                    選択中の車両（{selectedMergeCarIds.length}両）
+                  </span>
+                  <button
+                    onClick={() => {
+                      setSelectedMergeCarIds([]);
+                      setBaseMergeCarId("");
+                    }}
+                    className="text-xs text-slate-600 underline"
+                  >
+                    選択をすべてクリア
+                  </button>
+                </div>
+
+                {selectedMergeCarIds.length >= 2 ? (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      共通ページURLのベース（親）にする車両を選択：
+                    </label>
+                    <select
+                      value={baseMergeCarId}
+                      onChange={(e) => setBaseMergeCarId(e.target.value)}
+                      className="w-full rounded border bg-white px-3 py-2 text-sm"
+                    >
+                      {selectedMergeCarIds.map((cid) => {
+                        const c = mergeCandidateCars.find((item) => item.id === cid);
+                        const u = c ? mergeUnitLookup.get(c.unit_id) : undefined;
+                        const ser = u ? seriesMap.get(u.series_id) : undefined;
+                        return (
+                          <option key={cid} value={cid}>
+                            {[ser?.name, u?.name, c?.car_number].filter(Boolean).join(" / ")}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    <button
+                      onClick={executeMergeCars}
+                      className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+                    >
+                      選択した {selectedMergeCarIds.length}両を合体する
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-blue-800">
+                    合体するには、もう1両以上の車両にチェックを入れてください。
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. 現在の合体グループ一覧と個別解除 */}
+          <div className="rounded-lg border bg-white p-4 space-y-3">
+            <h2 className="font-bold">
+              現在合体中の個別車両グループ（{mergedGroups.length}グループ）
+            </h2>
+
+            {loadingMergedGroups ? (
+              <p className="text-xs text-slate-500">合体グループを読み込み中...</p>
+            ) : mergedGroups.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                現在合体されている個別車両ページはありません。
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {mergedGroups.map(({ parent, children, unitLookup }) => {
+                  const parentUnit = unitLookup.get(parent.unit_id);
+                  const parentSeries = parentUnit
+                    ? seriesMap.get(parentUnit.series_id)
+                    : undefined;
+                  return (
+                    <div
+                      key={parent.id}
+                      className="rounded-lg border border-amber-300 bg-amber-50/40 p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-sm font-bold text-slate-900">
+                          <span className="mr-2 rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                            ベース親車両
+                          </span>
+                          {[parentSeries?.name, parentUnit?.name, parent.car_number]
+                            .filter(Boolean)
+                            .join(" / ")}
+                        </div>
+                        <a
+                          href={`/car/${parent.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded border border-blue-300 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                        >
+                          合体ページを確認 ↗
+                        </a>
+                      </div>
+
+                      <div className="space-y-1.5 pl-2 border-l-2 border-amber-300">
+                        {children.map((child) => {
+                          const childUnit = unitLookup.get(child.unit_id);
+                          const childSeries = childUnit
+                            ? seriesMap.get(childUnit.series_id)
+                            : undefined;
+                          return (
+                            <div
+                              key={child.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-3 py-1.5 text-xs border border-slate-200"
+                            >
+                              <span className="font-medium text-slate-800">
+                                合体車両:{" "}
+                                {[childSeries?.name, childUnit?.name, child.car_number]
+                                  .filter(Boolean)
+                                  .join(" / ")}
+                              </span>
+                              <button
+                                onClick={async () => {
+                                  if (
+                                    !window.confirm(
+                                      `「${child.car_number}」の合体を解除して独立した個別ページに戻しますか？`
+                                    )
+                                  )
+                                    return;
+                                  setErrorMsg(null);
+                                  const { error } = await supabase
+                                    .from("cars")
+                                    .update({ merged_into_car_id: null })
+                                    .eq("id", child.id);
+                                  if (showDbError("合体解除", error)) return;
+                                  await Promise.all([
+                                    fetchMergeCandidates(),
+                                    fetchMergedGroups(),
+                                  ]);
+                                  alert("合体を解除しました");
+                                }}
+                                className="rounded border border-red-300 bg-white px-2 py-0.5 text-xs text-red-600 hover:bg-red-50"
+                              >
+                                合体解除
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 5: 写真アップロード（会社 → 形式 → 編成 / 車両 → 個別号車）     */}
+      {/* ================================================================= */}
       {tab === "photos" && (
         <form onSubmit={handlePhotoUpload} className="rounded-lg border bg-white p-4 space-y-4">
           <h2 className="font-bold">写真アップロード（自動WebP圧縮・EXIF読み取り）</h2>
@@ -1592,9 +2461,11 @@ export default function AdminPage() {
               }}
               className="rounded border bg-slate-50 px-3 py-2 text-sm"
             >
-              <option value="">1. 鉄道会社で絞り込み（すべて表示）</option>
+              <option value="">1. 鉄道会社を選択して絞り込み</option>
               {companies.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
               ))}
             </select>
 
@@ -1607,7 +2478,7 @@ export default function AdminPage() {
               }}
               className="rounded border bg-slate-50 px-3 py-2 text-sm"
             >
-              <option value="">2. 形式で絞り込み（すべて表示）</option>
+              <option value="">2. 形式を選択して絞り込み</option>
               {photoSelectableSeries.map((s) => (
                 <option key={s.id} value={s.id}>
                   {photoCompId ? s.name : getSeriesFullLabel(s)}（
@@ -1626,7 +2497,11 @@ export default function AdminPage() {
               className="rounded border px-3 py-2 text-sm font-medium"
             >
               <option value="">
-                3. 編成 / 車両を選択（必須・{photoSelectableUnits.length}件）
+                {!photoCompId && !photoSerId
+                  ? "先に上の会社または形式を選択してください"
+                  : loadingPhotoUnits
+                  ? "編成・車両を読み込み中..."
+                  : `3. 編成 / 車両を選択（必須・${photoSelectableUnits.length}件）`}
               </option>
               {photoSelectableUnits.map((u) => (
                 <option key={u.id} value={u.id}>
@@ -1642,13 +2517,12 @@ export default function AdminPage() {
                 className="rounded border px-3 py-2 text-sm"
               >
                 <option value="">4. 個別車両にも紐づける場合のみ選択（任意）</option>
-                {cars
-                  .filter((c) => c.unit_id === photoUnitId)
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.position}号車: {c.car_number}
-                    </option>
-                  ))}
+                {photoUnitCars.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.position}号車: {c.car_number}
+                    {c.has_page || c.merged_into_car_id ? " ★個別ページあり" : ""}
+                  </option>
+                ))}
               </select>
             ) : (
               <div className="flex items-center rounded border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
@@ -1721,7 +2595,9 @@ export default function AdminPage() {
         </form>
       )}
 
-      {/* TAB 5: 説明・Wikipediaリンク編集（階層絞り込み対応） */}
+      {/* ================================================================= */}
+      {/* TAB 6: 説明・Wikipediaリンク編集（階層絞り込み対応）                */}
+      {/* ================================================================= */}
       {tab === "meta" && (
         <div className="rounded-lg border bg-white p-4 space-y-4">
           <h2 className="font-bold">各ページの説明文・Wikipediaリンク編集</h2>
@@ -1760,7 +2636,9 @@ export default function AdminPage() {
               >
                 <option value="">見出し区分で絞り込み（すべて表示）</option>
                 {categories.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
@@ -1771,7 +2649,9 @@ export default function AdminPage() {
               >
                 <option value="">鉄道会社を選択（{metaFilteredCompanies.length}件）</option>
                 {metaFilteredCompanies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
             </div>
@@ -1789,7 +2669,9 @@ export default function AdminPage() {
               >
                 <option value="">鉄道会社で絞り込み（すべて表示）</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
@@ -1821,7 +2703,9 @@ export default function AdminPage() {
               >
                 <option value="">1. 鉄道会社で絞り込み</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
@@ -1846,8 +2730,12 @@ export default function AdminPage() {
                 onChange={(e) => handleMetaTargetChange(e.target.value)}
                 className="rounded border px-3 py-2 text-sm font-medium"
               >
-                <option value="">3. 編成 / 車両を選択（{metaFilteredUnits.length}件）</option>
-                {metaFilteredUnits.map((u) => (
+                <option value="">
+                  {!metaFilterCompId && !metaFilterSerId
+                    ? "先に会社または形式を選択"
+                    : `3. 編成 / 車両を選択（${metaUnitsList.length}件）`}
+                </option>
+                {metaUnitsList.map((u) => (
                   <option key={u.id} value={u.id}>
                     {metaFilterSerId ? u.name : getUnitFullLabel(u)}
                   </option>
@@ -1870,7 +2758,9 @@ export default function AdminPage() {
               >
                 <option value="">1. 鉄道会社で絞り込み</option>
                 {companies.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
               </select>
 
@@ -1899,8 +2789,12 @@ export default function AdminPage() {
                 }}
                 className="rounded border bg-slate-50 px-3 py-2 text-sm"
               >
-                <option value="">3. 編成で絞り込み</option>
-                {metaFilteredUnits.map((u) => (
+                <option value="">
+                  {!metaFilterCompId && !metaFilterSerId
+                    ? "先に会社または形式を選択"
+                    : `3. 編成で絞り込み（${metaUnitsList.length}件）`}
+                </option>
+                {metaUnitsList.map((u) => (
                   <option key={u.id} value={u.id}>
                     {metaFilterSerId ? u.name : getUnitFullLabel(u)}
                   </option>
@@ -1912,18 +2806,17 @@ export default function AdminPage() {
                 onChange={(e) => handleMetaTargetChange(e.target.value)}
                 className="rounded border px-3 py-2 text-sm font-medium"
               >
-                <option value="">4. 個別車両を選択（{metaFilteredCars.length}件）</option>
-                {metaFilteredCars.map((c) => {
-                  const parentUnit = unitMap.get(c.unit_id);
-                  const prefix =
-                    !metaFilterUnitId && parentUnit ? `${getUnitFullLabel(parentUnit)} / ` : "";
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {prefix}
-                      {c.position}号車: {c.car_number}
-                    </option>
-                  );
-                })}
+                <option value="">
+                  {!metaFilterUnitId
+                    ? "先に3の編成を選択してください"
+                    : `4. 個別車両を選択（${metaCarsList.length}件）`}
+                </option>
+                {metaCarsList.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.position}号車: {c.car_number}
+                    {c.has_page || c.merged_into_car_id ? " ★個別ページあり" : ""}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -1987,7 +2880,7 @@ export default function AdminPage() {
                     .update({ description: metaDesc, links: cleanLinks })
                     .eq("id", metaTargetId);
                   if (showDbError("説明・リンク保存", error)) return;
-                  await loadAll();
+                  await loadMasterData();
                   alert("保存しました");
                 }}
                 className="rounded bg-blue-600 px-4 py-2 text-sm text-white"
