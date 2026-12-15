@@ -1,15 +1,16 @@
-export interface ExternalLink {
+export type ExternalLink = {
   label: string;
   url: string;
-}
+};
 
-export interface Category {
+export type Category = {
   id: string;
   name: string;
   sort_order: number;
-}
+  created_at: string;
+};
 
-export interface Company {
+export type Company = {
   id: string;
   category_id: string;
   name: string;
@@ -17,27 +18,31 @@ export interface Company {
   description: string;
   links: ExternalLink[];
   sort_order: number;
-}
+  created_at: string;
+};
 
-export interface Series {
+export type Series = {
   id: string;
   company_id: string;
+  category_name: string;
   name: string;
   slug: string;
   unit_type: "formation" | "vehicle";
   description: string;
   links: ExternalLink[];
   sort_order: number;
-}
+  created_at: string;
+};
 
-export interface Depot {
+export type Depot = {
   id: string;
   series_id: string;
   name: string;
   sort_order: number;
-}
+  created_at: string;
+};
 
-export interface Unit {
+export type Unit = {
   id: string;
   series_id: string;
   depot_id: string | null;
@@ -46,9 +51,10 @@ export interface Unit {
   description: string;
   links: ExternalLink[];
   sort_order: number;
-}
+  created_at: string;
+};
 
-export interface Car {
+export type Car = {
   id: string;
   unit_id: string;
   car_number: string;
@@ -56,9 +62,10 @@ export interface Car {
   position: number;
   description: string;
   links: ExternalLink[];
-}
+  created_at: string;
+};
 
-export interface Photo {
+export type Photo = {
   id: string;
   unit_id: string;
   car_id: string | null;
@@ -69,4 +76,5 @@ export interface Photo {
   train_type_dest: string;
   note: string;
   is_representative: boolean;
-}
+  created_at: string;
+};
