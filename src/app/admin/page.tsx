@@ -39,6 +39,7 @@ export default function AdminPage() {
       string,
       {
         company_id: string;
+        category_name: string;
         name: string;
         slug: string;
         unit_type: "formation" | "vehicle";
@@ -125,6 +126,7 @@ export default function AdminPage() {
           string,
           {
             company_id: string;
+            category_name: string;
             name: string;
             slug: string;
             unit_type: "formation" | "vehicle";
@@ -134,6 +136,7 @@ export default function AdminPage() {
         s1.data.forEach((s) => {
           draft[s.id] = {
             company_id: s.company_id,
+            category_name: s.category_name ?? "",
             name: s.name,
             slug: s.slug,
             unit_type: s.unit_type as "formation" | "vehicle",
@@ -184,6 +187,7 @@ export default function AdminPage() {
   const [compOrder, setCompOrder] = useState(0);
 
   const [serCompId, setSerCompId] = useState("");
+  const [serCatName, setSerCatName] = useState("");
   const [serName, setSerName] = useState("");
   const [serSlug, setSerSlug] = useState("");
   const [serType, setSerType] = useState<"formation" | "vehicle">("formation");
@@ -294,6 +298,15 @@ export default function AdminPage() {
     if (unitDepotId && u.depot_id !== unitDepotId) return false;
     return true;
   });
+
+  // 登録済みの会社内見出し候補（重複除去）
+  const seriesHeadingSuggestions = Array.from(
+    new Set(
+      filteredSeries
+        .map((s) => (s.category_name ?? "").trim())
+        .filter((name) => name.length > 0)
+    )
+  );
 
   return (
     <div className="space-y-6">
@@ -649,6 +662,12 @@ export default function AdminPage() {
 
           {/* 1-3. 形式 */}
           <div className="rounded-lg border bg-white p-4 space-y-4">
+            <datalist id="series-category-suggestions">
+              {seriesHeadingSuggestions.map((h) => (
+                <option key={h} value={h} />
+              ))}
+            </datalist>
+
             <div className="space-y-3">
               <h2 className="font-bold">形式の追加</h2>
               <select
@@ -661,6 +680,13 @@ export default function AdminPage() {
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
+              <input
+                list="series-category-suggestions"
+                placeholder="会社内見出し（任意 例: 新幹線 / 近郊型電車 / 事業用車両）"
+                value={serCatName}
+                onChange={(e) => setSerCatName(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm"
+              />
               <input
                 placeholder="形式名（例: 223系 / EF65形）"
                 value={serName}
@@ -697,6 +723,7 @@ export default function AdminPage() {
                   }
                   const { error } = await supabase.from("series").insert({
                     company_id: serCompId,
+                    category_name: serCatName.trim(),
                     name: serName.trim(),
                     slug: serSlug.trim(),
                     unit_type: serType,
@@ -724,6 +751,7 @@ export default function AdminPage() {
                   {filteredSeries.map((s) => {
                     const draft = editSeries[s.id] ?? {
                       company_id: s.company_id,
+                      category_name: s.category_name ?? "",
                       name: s.name,
                       slug: s.slug,
                       unit_type: s.unit_type as "formation" | "vehicle",
@@ -752,7 +780,7 @@ export default function AdminPage() {
                                 [s.id]: { ...draft, name: e.target.value },
                               })
                             }
-                            className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs"
+                            className="min-w-0 flex-1 rounded border bg-white px-2 py-1 text-xs font-bold"
                           />
                           <button
                             onClick={async () => {
@@ -761,6 +789,7 @@ export default function AdminPage() {
                               const { error } = await supabase
                                 .from("series")
                                 .update({
+                                  category_name: draft.category_name.trim(),
                                   name: draft.name.trim(),
                                   slug: draft.slug.trim(),
                                   unit_type: draft.unit_type,
@@ -799,6 +828,18 @@ export default function AdminPage() {
                             削除
                           </button>
                         </div>
+                        <input
+                          list="series-category-suggestions"
+                          placeholder="会社内見出し（例: 新幹線 / 近郊型電車）"
+                          value={draft.category_name}
+                          onChange={(e) =>
+                            setEditSeries({
+                              ...editSeries,
+                              [s.id]: { ...draft, category_name: e.target.value },
+                            })
+                          }
+                          className="w-full rounded border bg-white px-2 py-1 text-xs text-slate-700"
+                        />
                         <div className="flex items-center gap-1.5">
                           <select
                             value={draft.unit_type}
