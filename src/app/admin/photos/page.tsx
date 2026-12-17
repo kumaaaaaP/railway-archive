@@ -96,11 +96,11 @@ export default function AdminPhotosPage() {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
-  const [unitInfoMap, setUnitInfoMap] = useState>(new Map());
-  const [carsByUnitMap, setCarsByUnitMap] = useState>(new Map());
+  const [unitInfoMap, setUnitInfoMap] = useState(() => new Map<string, Unit>());
+  const [carsByUnitMap, setCarsByUnitMap] = useState(() => new Map<string, Car[]>());
 
   // 編集ドラフト・処理中ID
-  const [drafts, setDrafts] = useState<Record<string, PhotoDraft>>({});
+  const [drafts, setDrafts] = useState({} as Record<string, PhotoDraft>);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
