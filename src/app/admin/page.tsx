@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { expandSerialInput } from "@/lib/serial-parser";
 import { processPhotoForUpload } from "@/lib/image-processor";
@@ -897,15 +898,23 @@ export default function AdminPage() {
           <h1 className="text-2xl font-bold">一元管理ダッシュボード</h1>
           <p className="text-xs text-slate-500">ログイン状態: {userEmail}</p>
         </div>
-        <button
-          onClick={async () => {
-            await supabase.auth.signOut();
-            window.location.href = "/";
-          }}
-          className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs hover:bg-slate-100"
-        >
-          ログアウト
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/admin/photos"
+            className="rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+          >
+            写真情報の編集・削除
+          </Link>
+          <button
+            onClick={async () => {
+              await supabase.auth.signOut();
+              window.location.href = "/";
+            }}
+            className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs hover:bg-slate-100"
+          >
+            ログアウト
+          </button>
+        </div>
       </div>
 
       {/* エラー表示ボックス */}
