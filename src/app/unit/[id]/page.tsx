@@ -224,21 +224,18 @@ export default async function UnitPage({
                     />
                   </a>
                   <div className="space-y-1.5 p-3 text-xs text-slate-700">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {photo.is_representative && (
-                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
-                          代表
-                        </span>
-                      )}
-                      {linkedCar && (
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
-                          {linkedCar.position}号車: {linkedCar.car_number}
-                        </span>
-                      )}
-                      {photo.shot_date && (
-                        <span className="text-slate-500">{photo.shot_date}</span>
-                      )}
-                    </div>
+                    {(linkedCar || photo.shot_date) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {linkedCar && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                            {linkedCar.position}号車: {linkedCar.car_number}
+                          </span>
+                        )}
+                        {photo.shot_date && (
+                          <span className="text-slate-500">{photo.shot_date}</span>
+                        )}
+                      </div>
+                    )}
 
                     {(photo.train_type_dest || photo.train_number) && (
                       <div className="font-semibold text-slate-900">
