@@ -2218,11 +2218,25 @@ export default function AdminPage() {
             </select>
           </div>
 
-          {targetUnitId && (
-            <div className="space-y-3 border-t pt-4">
-              {loadingTargetCars ? (
-                <p className="text-xs text-slate-500">編成表を読み込み中...</p>
-              ) : (
+{targetUnitId && (
+  <div className="space-y-3 border-t pt-4">
+    <FormationCopyPicker
+      companies={companies}
+      seriesList={seriesList}
+      currentUnitId={targetUnitId}
+      defaultSeriesId={targetSeriesId}
+      onCopy={handleCopyFormation}
+    />
+
+    {formNotice && (
+      <div className="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+        {formNotice}
+      </div>
+    )}
+
+    {loadingTargetCars ? (
+      <p className="text-xs text-slate-500">編成表を読み込み中...</p>
+    ) : (
                 <>
                   <div className="space-y-2">
                     {carRows.map((row, idx) => (
