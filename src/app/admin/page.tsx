@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { expandSerialInput } from "@/lib/serial-parser";
 import { processPhotoForUpload } from "@/lib/image-processor";
 import { Category, Company, Series, Depot, Unit, Car, ExternalLink } from "@/types/database";
+import FormationCopyPicker, { CopiedCarRow } from "@/components/FormationCopyPicker";
 
 type DbError = {
   message: string;
@@ -318,15 +319,34 @@ export default function AdminPage() {
     { car_number: "", car_type: "", has_page: false },
   ]);
   const [loadingTargetCars, setLoadingTargetCars] = useState(false);
+  const [savingFormation, setSavingFormation] = useState(false);
+  const [formNotice, setFormNotice] = useState<string | null>(null);
 
   const formationSeriesAll = useMemo(
     () => seriesList.filter((s) => s.unit_type === "formation"),
     [seriesList]
   );
 
+  const formSelectableSeries = useMemo(
+    () =>
+      formCompId
+        ? formationSeriesAll.filter((s) => s.company_id === formCompId)
+        : formationSeriesAll,
+    [formationSeriesAll, formCompId]
+  );
+
+  const selectedTargetUnit = useMemo(
+    () => formSelectableUnits.find((u) => u.id === targetUnitId),
+    [formSelectableUnits, targetUnitId]
+  );
+
+  const targetSeriesId = formSerId || selectedTargetUnit?.series_id || "";
+
   // タブ3: 会社または形式選択時に該当編成一覧を取得
   useEffect(() => {
     if (tab !== "formation") return;
+    let active = true;
+
     async function fetchFormationUnits() {
       const targetSeriesIds = formSerId
         ? [formSerId]
@@ -335,7 +355,7 @@ export default function AdminPage() {
         : formationSeriesAll.map((s) => s.id);
 
       if (targetSeriesIds.length === 0) {
-        setFormSelectableUnits([]);
+        if (active) setFormSelectableUnits([]);
         return;
       }
       setLoadingFormUnits(true);
@@ -346,20 +366,26 @@ export default function AdminPage() {
           .in("series_id", targetSeriesIds)
           .order("sort_order", { ascending: true })
           .limit(1000);
+        if (!active) return;
         if (error) {
           showDbError("編成候補取得", error);
           return;
         }
         setFormSelectableUnits(data ?? []);
       } finally {
-        setLoadingFormUnits(false);
+        if (active) setLoadingFormUnits(false);
       }
     }
     fetchFormationUnits();
+
+    return () => {
+      active = false;
+    };
   }, [tab, formCompId, formSerId, formationSeriesAll]);
 
   // タブ3: 対象編成選択時に既存号車リストを取得
   async function loadTargetUnitCars(uid: string) {
+    setFormNotice(null);
     if (!uid) {
       setInitialCarIds([]);
       setCarRows([{ car_number: "", car_type: "", has_page: false }]);
@@ -396,6 +422,164 @@ export default function AdminPage() {
     }
   }
 
+  // タブ3: 編成表の行操作
+  function updateCarRow(index: number, patch: Partial<EditableCarRow>) {
+    setCarRows((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, ...patch } : row))
+    );
+  }
+
+  function addCarRow() {
+    setCarRows((prev) => [
+      ...prev,
+      { car_number: "", car_type: "", has_page: false },
+    ]);
+  }
+
+  function removeCarRow(index: number) {
+    setCarRows((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      return next.length > 0
+        ? next
+        : [{ car_number: "", car_type: "", has_page: false }];
+    });
+  }
+
+  function moveCarRow(index: number, direction: -1 | 1) {
+    const dest = index + direction;
+    setCarRows((prev) => {
+      if (dest < 0 || dest >= prev.length) return prev;
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[dest];
+      next[dest] = temp;
+      return next;
+    });
+  }
+
+  // タブ3: 既存編成から編成表をコピーして入力欄へ反映
+  function handleCopyFormation(rows: CopiedCarRow[], sourceLabel: string) {
+    const hasExistingInput = carRows.some(
+      (r) => r.car_number.trim() !== "" || r.car_type.trim() !== ""
+    );
+
+    if (hasExistingInput || initialCarIds.length > 0) {
+      const warning =
+        initialCarIds.length > 0
+          ? `現在の編成表入力欄を「${sourceLabel}」（${rows.length}両）の内容で上書きしますか？\n※このまま保存すると、既存の個別車両ページの紐づけや合体設定が解除される場合があります。`
+          : `現在の編成表入力欄を「${sourceLabel}」（${rows.length}両）の内容で上書きしますか？`;
+
+      if (!window.confirm(warning)) {
+        return;
+      }
+    }
+
+    // 保存前のため initialCarIds は保持し、保存時に差し替え反映する
+    setCarRows(
+      rows.map((r) => ({
+        car_number: r.car_number,
+        car_type: r.car_type,
+        has_page: false,
+      }))
+    );
+    setFormNotice(
+      `「${sourceLabel}」から ${rows.length}両分を入力しました。車両番号などを確認・修正のうえ「編成表を保存」を押してください。`
+    );
+  }
+
+  // タブ3: 編成表の保存（既存車両のID・個別ページ設定を維持）
+  async function handleSaveFormation() {
+    if (!targetUnitId) {
+      alert("編成表を保存する編成を選択してください。");
+      return;
+    }
+
+    const validRows = carRows.filter((r) => r.car_number.trim() !== "");
+    if (validRows.length === 0 && initialCarIds.length > 0) {
+      if (
+        !window.confirm(
+          "車両番号がすべて空のため、この編成の編成表をすべて削除します。よろしいですか？"
+        )
+      ) {
+        return;
+      }
+    }
+
+    setFormNotice(null);
+    setSavingFormation(true);
+    try {
+      const indexedRows = validRows.map((row, idx) => ({
+        row,
+        position: idx + 1,
+      }));
+
+      const keptIds = indexedRows
+        .map((item) => item.row.id)
+        .filter((id): id is string => Boolean(id));
+      const removedIds = initialCarIds.filter((id) => !keptIds.includes(id));
+
+      // 1. 削除・差し替え対象になった既存号車を削除
+      if (removedIds.length > 0) {
+        const { error: delError } = await supabase
+          .from("cars")
+          .delete()
+          .in("id", removedIds)
+          .eq("unit_id", targetUnitId);
+        if (delError) {
+          showDbError("編成表の旧データ削除", delError);
+          return;
+        }
+      }
+
+      // 2. 既存号車を更新（IDと合体設定を維持）
+      for (const item of indexedRows) {
+        if (!item.row.id) continue;
+        const { error: updError } = await supabase
+          .from("cars")
+          .update({
+            position: item.position,
+            car_number: item.row.car_number.trim(),
+            car_type: item.row.car_type.trim(),
+            has_page: Boolean(item.row.has_page),
+          })
+          .eq("id", item.row.id)
+          .eq("unit_id", targetUnitId);
+        if (updError) {
+          showDbError(`号車更新（${item.position}号車）`, updError);
+          return;
+        }
+      }
+
+      // 3. 新規追加・コピーされた号車を登録
+      const toInsert = indexedRows
+        .filter((item) => !item.row.id)
+        .map((item) => ({
+          unit_id: targetUnitId,
+          position: item.position,
+          car_number: item.row.car_number.trim(),
+          car_type: item.row.car_type.trim(),
+          has_page: Boolean(item.row.has_page),
+        }));
+
+      if (toInsert.length > 0) {
+        const { error: insError } = await supabase.from("cars").insert(toInsert);
+        if (insError) {
+          showDbError("編成表の新規号車登録", insError);
+          return;
+        }
+      }
+
+      await loadTargetUnitCars(targetUnitId);
+      setFormNotice(
+        validRows.length > 0
+          ? `編成表（${validRows.length}両）を保存しました。`
+          : "編成表を削除しました。"
+      );
+    } finally {
+      setSavingFormation(false);
+    }
+  }
+  
   // =========================================================================
   // TAB 4: 個別車両ページ合体・解除管理
   // =========================================================================
