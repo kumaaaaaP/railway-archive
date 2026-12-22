@@ -1055,11 +1055,6 @@ export default function AdminPage() {
     ? formationSeriesAll.filter((s) => s.company_id === mergeCompId)
     : formationSeriesAll;
 
-  // Tab 5 絞り込み
-  const photoSelectableSeries = photoCompId
-    ? seriesList.filter((s) => s.company_id === photoCompId)
-    : seriesList;
-
   // Tab 6 絞り込み
   const metaFilteredCompanies = metaFilterCatId
     ? companies.filter((c) => c.category_id === metaFilterCatId)
@@ -2661,76 +2656,97 @@ export default function AdminPage() {
       {/* TAB 5: 写真アップロード（会社 → 形式 → 編成 / 車両 → 個別号車）     */}
       {/* ================================================================= */}
       {tab === "photos" && (
-        <form onSubmit={handlePhotoUpload} className="rounded-lg border bg-white p-4 space-y-4">
+        <section className="space-y-4 rounded-lg border bg-white p-4">
           <h2 className="font-bold">写真アップロード（自動WebP圧縮・EXIF読み取り）</h2>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <select
-              value={photoCompId}
-              onChange={(e) => {
-                setPhotoCompId(e.target.value);
-                setPhotoSerId("");
-                setPhotoUnitId("");
-                setPhotoCarId("");
-              }}
-              className="rounded border bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="">1. 鉄道会社を選択して絞り込み</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+          {photoUploadNotice && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+              <span>{photoUploadNotice}</span>
+              <button
+                type="button"
+                onClick={() => setPhotoUploadNotice(null)}
+                className="shrink-0 rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] text-emerald-800"
+              >
+                閉じる
+              </button>
+            </div>
+          )}
 
-            <select
-              value={photoSerId}
-              onChange={(e) => {
-                setPhotoSerId(e.target.value);
-                setPhotoUnitId("");
-                setPhotoCarId("");
-              }}
-              className="rounded border bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="">2. 形式を選択して絞り込み</option>
-              {photoSelectableSeries.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {photoCompId ? s.name : getSeriesFullLabel(s)}（
-                  {s.unit_type === "formation" ? "編成" : "車両"}）
-                </option>
-              ))}
-            </select>
+          <form onSubmit={handlePhotoUpload} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <select
+                value={photoCompId}
+                onChange={(e) => {
+                  setPhotoCompId(e.target.value);
+                  setPhotoSerId("");
+                  setPhotoUnitId("");
+                  setSelectedPhotoUnit(null);
+                  setPhotoCarId("");
+                  setPhotoUnitCars([]);
+                  setPhotoUploadNotice(null);
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">1. 鉄道会社を選択して絞り込み</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              required
-              value={photoUnitId}
-              onChange={(e) => {
-                setPhotoUnitId(e.target.value);
-                setPhotoCarId("");
-              }}
-              className="rounded border px-3 py-2 text-sm font-medium"
-            >
-              <option value="">
-                {!photoCompId && !photoSerId
-                  ? "先に上の会社または形式を選択してください"
-                  : loadingPhotoUnits
-                  ? "編成・車両を読み込み中..."
-                  : `3. 編成 / 車両を選択（必須・${photoSelectableUnits.length}件）`}
-              </option>
-              {photoSelectableUnits.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {photoSerId ? u.name : getUnitFullLabel(u)}
-                </option>
-              ))}
-            </select>
+              <select
+                value={photoSerId}
+                onChange={(e) => {
+                  setPhotoSerId(e.target.value);
+                  setPhotoUnitId("");
+                  setSelectedPhotoUnit(null);
+                  setPhotoCarId("");
+                  setPhotoUnitCars([]);
+                  setPhotoUploadNotice(null);
+                }}
+                className="rounded border bg-slate-50 px-3 py-2 text-sm"
+              >
+                <option value="">2. 形式を選択（必須）</option>
+                {photoSelectableSeries.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {photoCompId ? s.name : getSeriesFullLabel(s)}（
+                    {s.unit_type === "formation" ? "編成" : "車両"}）
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-600">
+                3. 編成 / 車両を選択（必須）
+              </label>
+              <UnitSearchPicker
+                key={photoSerId || "none"}
+                seriesId={photoSerId}
+                value={photoUnitId}
+                unitLabel={isSelectedPhotoFormation ? "編成" : "車両"}
+                onChange={(id, unit) => {
+                  setPhotoUnitId(id);
+                  setSelectedPhotoUnit(unit);
+                  setPhotoCarId("");
+                  setPhotoUploadNotice(null);
+                }}
+              />
+            </div>
 
             {isSelectedPhotoFormation ? (
               <select
                 value={photoCarId}
                 onChange={(e) => setPhotoCarId(e.target.value)}
-                className="rounded border px-3 py-2 text-sm"
+                disabled={loadingPhotoCars}
+                className="w-full rounded border px-3 py-2 text-sm disabled:opacity-50"
               >
-                <option value="">4. 個別車両にも紐づける場合のみ選択（任意）</option>
+                <option value="">
+                  {loadingPhotoCars
+                    ? "号車一覧を読み込み中..."
+                    : "4. 個別車両にも紐づける場合のみ選択（任意）"}
+                </option>
                 {photoUnitCars.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.position}号車: {c.car_number}
@@ -2745,68 +2761,89 @@ export default function AdminPage() {
                   : "編成ページを選択すると個別号車も指定できます"}
               </div>
             )}
-          </div>
 
-          <input
-            type="file"
-            accept="image/*"
-            required
-            onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
-            className="block w-full text-sm"
-          />
+            <div className="space-y-1">
+              <input
+                key={photoInputKey}
+                type="file"
+                accept="image/*"
+                required
+                onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+                className="block w-full text-sm"
+              />
+              {photoFile && (
+                <p className="text-[11px] text-slate-500">
+                  選択中: {photoFile.name}
+                </p>
+              )}
+            </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <input
-              type="date"
-              value={shotDate}
-              onChange={(e) => setShotDate(e.target.value)}
-              className="rounded border px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="撮影地（路線・駅間 例: 東海道本線 山崎〜島本）"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              className="rounded border px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="列車番号（例: 3421M）"
-              value={trainNumber}
-              onChange={(e) => setTrainNumber(e.target.value)}
-              className="rounded border px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="種別・行先（例: 新快速 姫路）"
-              value={trainTypeDest}
-              onChange={(e) => setTrainTypeDest(e.target.value)}
-              className="rounded border px-3 py-2 text-sm"
-            />
-          </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <input
+                type="date"
+                value={shotDate}
+                onChange={(e) => setShotDate(e.target.value)}
+                className="rounded border px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="撮影地（路線・駅間 例: 東海道本線 山崎〜島本）"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                className="rounded border px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="列車番号（例: 3421M）"
+                value={trainNumber}
+                onChange={(e) => setTrainNumber(e.target.value)}
+                className="rounded border px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="種別・行先（例: 新快速 姫路）"
+                value={trainTypeDest}
+                onChange={(e) => setTrainTypeDest(e.target.value)}
+                className="rounded border px-3 py-2 text-sm"
+              />
+            </div>
 
-          <textarea
-            placeholder="備考・メモ"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            className="w-full rounded border px-3 py-2 text-sm"
-            rows={2}
-          />
-
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={isRep}
-              onChange={(e) => setIsRep(e.target.checked)}
+            <textarea
+              placeholder="備考・メモ"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="w-full rounded border px-3 py-2 text-sm"
+              rows={2}
             />
-            <span>この編成・車両の代表サムネイルにする</span>
-          </label>
 
-          <button
-            type="submit"
-            disabled={uploading}
-            className="rounded bg-blue-600 px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {uploading ? "最適化してアップロード中..." : "アップロード実行"}
-          </button>
-        </form>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={isRep}
+                onChange={(e) => setIsRep(e.target.checked)}
+              />
+              <span>この編成・車両の代表サムネイルにする</span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="submit"
+                disabled={uploading || !photoFile || !photoUnitId}
+                className="rounded bg-blue-600 px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {uploading ? "最適化してアップロード中..." : "アップロード実行"}
+              </button>
+
+              {photoUnitId && (
+                <a
+                  href={`/unit/${photoUnitId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  選択中の公開ページを確認 ↗
+                </a>
+              )}
+            </div>
+          </form>
+        </section>
       )}
 
       {/* ================================================================= */}
