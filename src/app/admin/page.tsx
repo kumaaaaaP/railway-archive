@@ -7,6 +7,7 @@ import { expandSerialInput } from "@/lib/serial-parser";
 import { processPhotoForUpload } from "@/lib/image-processor";
 import { Category, Company, Series, Depot, Unit, Car, ExternalLink } from "@/types/database";
 import FormationCopyPicker, { CopiedCarRow } from "@/components/FormationCopyPicker";
+import UnitSearchPicker from "@/components/UnitSearchPicker";
 
 type DbError = {
   message: string;
@@ -807,12 +808,13 @@ export default function AdminPage() {
   // =========================================================================
   const [photoCompId, setPhotoCompId] = useState("");
   const [photoSerId, setPhotoSerId] = useState("");
-  const [photoSelectableUnits, setPhotoSelectableUnits] = useState<Unit[]>([]);
-  const [loadingPhotoUnits, setLoadingPhotoUnits] = useState(false);
   const [photoUnitId, setPhotoUnitId] = useState("");
-  const [photoUnitCars, setPhotoUnitCars] = useState<Car[]>([]);
+  const [selectedPhotoUnit, setSelectedPhotoUnit] = useState(null as Unit | null);
+  const [photoUnitCars, setPhotoUnitCars] = useState([] as Car[]);
+  const [loadingPhotoCars, setLoadingPhotoCars] = useState(false);
   const [photoCarId, setPhotoCarId] = useState("");
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoFile, setPhotoFile] = useState(null as File | null);
+  const [photoInputKey, setPhotoInputKey] = useState(0);
   const [shotDate, setShotDate] = useState("");
   const [location, setLocation] = useState("");
   const [trainNumber, setTrainNumber] = useState("");
@@ -820,68 +822,62 @@ export default function AdminPage() {
   const [note, setNote] = useState("");
   const [isRep, setIsRep] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [photoUploadNotice, setPhotoUploadNotice] = useState(null as string | null);
 
-  useEffect(() => {
-    if (tab !== "photos") return;
-    async function fetchPhotoUnits() {
-      const targetSeriesIds = photoSerId
-        ? [photoSerId]
-        : photoCompId
-        ? seriesList.filter((s) => s.company_id === photoCompId).map((s) => s.id)
-        : [];
-
-      if (targetSeriesIds.length === 0) {
-        setPhotoSelectableUnits([]);
-        return;
-      }
-
-      setLoadingPhotoUnits(true);
-      try {
-        const { data, error } = await supabase
-          .from("units")
-          .select("*")
-          .in("series_id", targetSeriesIds)
-          .order("sort_order", { ascending: true })
-          .limit(1000);
-        if (error) {
-          showDbError("写真対象編成取得", error);
-          return;
-        }
-        setPhotoSelectableUnits(data ?? []);
-      } finally {
-        setLoadingPhotoUnits(false);
-      }
-    }
-    fetchPhotoUnits();
-  }, [tab, photoCompId, photoSerId, seriesList]);
-
-  useEffect(() => {
-    if (!photoUnitId) {
-      setPhotoUnitCars([]);
-      return;
-    }
-    async function fetchPhotoCars() {
-      const { data } = await supabase
-        .from("cars")
-        .select("*")
-        .eq("unit_id", photoUnitId)
-        .order("position", { ascending: true });
-      setPhotoUnitCars(data ?? []);
-    }
-    fetchPhotoCars();
-  }, [photoUnitId]);
-
-  const selectedPhotoUnit = useMemo(
-    () => photoSelectableUnits.find((u) => u.id === photoUnitId),
-    [photoSelectableUnits, photoUnitId]
+  const photoSelectableSeries = useMemo(
+    () =>
+      photoCompId
+        ? seriesList.filter((s) => s.company_id === photoCompId)
+        : seriesList,
+    [seriesList, photoCompId]
   );
-  const selectedPhotoSeries = selectedPhotoUnit
+
+  const selectedPhotoSeries = photoSerId
+    ? seriesMap.get(photoSerId)
+    : selectedPhotoUnit
     ? seriesMap.get(selectedPhotoUnit.series_id)
     : undefined;
   const isSelectedPhotoFormation = selectedPhotoSeries?.unit_type === "formation";
 
+  useEffect(() => {
+    if (!photoUnitId || !isSelectedPhotoFormation) {
+      setPhotoUnitCars([]);
+      setPhotoCarId("");
+      return;
+    }
+
+    let active = true;
+
+    async function fetchPhotoCars() {
+      setLoadingPhotoCars(true);
+      try {
+        const { data, error } = await supabase
+          .from("cars")
+          .select("*")
+          .eq("unit_id", photoUnitId)
+          .order("position", { ascending: true });
+        if (!active) return;
+        if (error) {
+          showDbError("個別号車取得", error);
+          setPhotoUnitCars([]);
+          return;
+        }
+        setPhotoUnitCars((data ?? []) as Car[]);
+      } finally {
+        if (active) setLoadingPhotoCars(false);
+      }
+    }
+
+    fetchPhotoCars();
+
+    return () => {
+      active = false;
+    };
+  }, [photoUnitId, isSelectedPhotoFormation]);
+
   async function handleFileSelect(file: File | null) {
     setPhotoFile(file);
+    setPhotoUploadNotice(null);
     if (!file) return;
     try {
       const processed = await processPhotoForUpload(file);
@@ -893,8 +889,16 @@ export default function AdminPage() {
 
   async function handlePhotoUpload(e: React.FormEvent) {
     e.preventDefault();
-    if (!photoFile || !photoUnitId) return;
+    if (!photoFile) {
+      alert("画像ファイルを選択してください。");
+      return;
+    }
+    if (!photoUnitId) {
+      alert("アップロード先の編成 / 車両を選択してください。");
+      return;
+    }
     setErrorMsg(null);
+    setPhotoUploadNotice(null);
     setUploading(true);
     try {
       const { blob } = await processPhotoForUpload(photoFile);
@@ -912,7 +916,7 @@ export default function AdminPage() {
 
       const { error: dbError } = await supabase.from("photos").insert({
         unit_id: photoUnitId,
-        car_id: photoCarId || null,
+        car_id: isSelectedPhotoFormation && photoCarId ? photoCarId : null,
         image_url: urlData.publicUrl,
         shot_date: shotDate || null,
         location,
@@ -924,8 +928,11 @@ export default function AdminPage() {
 
       if (dbError) throw new Error(`DB保存失敗: ${dbError.message}`);
 
+      const targetName = selectedPhotoUnit?.name ?? "選択中の編成・車両";
+      setPhotoUploadNotice(`「${targetName}」へ写真をアップロードしました。`);
       alert("WebP最適化のうえアップロード完了しました！");
       setPhotoFile(null);
+      setPhotoInputKey((k) => k + 1);
       setNote("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "エラーが発生しました";
@@ -935,7 +942,7 @@ export default function AdminPage() {
       setUploading(false);
     }
   }
-
+  
   // =========================================================================
   // TAB 6: 自由説明・Wikipediaリンク編集
   // =========================================================================
